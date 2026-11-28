@@ -63,9 +63,8 @@ PCB silkscreen: **`SH_07X_DS_1348C50_V1`**.
 | U2, U4 | Small regulators next to the 220 µF 10 V caps | Likely the 3.3 V rail(s) for the CB3S and the MCU. Markings not read. |
 | CON1 (3-pin) | Unpopulated header right next to the CB3S | **GND, TX1, RX1** (square pad = GND, then TX1 = CB3S pin 16 / P11, then RX1 = pin 15 / P10). The CB3S flashing header. Checked with a multimeter. |
 | CON2 (2-pin) | Unpopulated header below CON1 | **GND, TX2** (square pad = GND, then CB3S pin 11 / P0 / TX2): the Beken log output. Checked with a multimeter. |
-| J2 (back) | 4-pin header labelled **GND, SWDK, SWCLK, VCC** | **SWD** for the N32G452 (SWDK is the board's spelling of SWDIO) |
-| J5 (back) | 4-pin header labelled **GND, TX, RX, VCC** | A **UART** breakout with **no continuity to the CB3S's TX1/RX1**, so probably the MCU's own debug/factory port. Not needed for flashing. |
-| — | 4 holes labelled **V K O G** near RV1 | Unpopulated. Purpose unknown, perhaps a sensor or a variant option. |
+| J2 | 4 holes, labelled **V K O G** on the front (near RV1, the blue disc) and **GND, SWDK, SWCLK, VCC** on the back | **SWD** for the N32G452. Front V = VCC, K = SWCLK, O = SWDIO (the back's "SWDK"), G = GND. |
+| J5 | 4 holes between the terminal blocks, next to C16. The front shows **G T R** (by J3), the back shows **GND, TX, RX, VCC** | A **UART** breakout with **no continuity to the CB3S's TX1/RX1**, so probably the MCU's own debug/factory port. Not needed for flashing. |
 
 Terminal block (push-in, left to right): **COM, COM, Z1–Z8, ACIN, ACIN**. The
 ACIN pair is a second way to feed the 24 VAC, as an alternative to the barrel
@@ -78,7 +77,7 @@ Near the coin cell there is a printed batch label: `SA-24`, a code, and `243`
 
 | | |
 |---|---|
-| ![Back of the board](back.jpg) Back: J5 UART (left, among the terminal pins) and J2 SWD (right) | ![Terminal block](terminals.jpg) Terminals: COM, COM, Z1–Z8, ACIN, ACIN |
+| ![Back of the board](back.jpg) Back: J5 UART (left, between the terminal blocks) and J2 SWD (right, under the front's V K O G) | ![Terminal block](terminals.jpg) Terminals: COM, COM, Z1–Z8, ACIN, ACIN |
 | ![J5 UART header](back-j5-uart.jpg) J5: GND, TX, RX, VCC | ![J2 SWD header](back-j2-swd.jpg) J2: GND, SWDK, SWCLK, VCC |
 | ![CB3S and CON1/CON2](cb3s-headers.jpg) CB3S with CON1/CON2 next to it | ![MCU, RTC and battery](mcu-rtc-battery.jpg) N32G452, HT1381 and CR1220 |
 | ![Power supply](power-supply.jpg) Input protection, rectifier and XL7046 buck | ![Triacs and buttons](triacs-buttons.jpg) T405Q-600 triacs U8–U12 and buttons S2/S3 |
