@@ -55,15 +55,32 @@ PCB silkscreen: **`SH_07X_DS_1348C50_V1`**.
 | U13 + X1 + BT1 | **Holtek HT1381** (marked `HT1381 / Y6T07HG1`), 32.768 kHz-style crystal, **CR1220** coin cell | A **battery-backed real-time clock** (serial timekeeper, DS1302-style), so the MCU can keep time and schedules without Wi-Fi. |
 | U5–U12 | **8 × ST T405Q-600** triacs | One per zone, 4 A / 600 V. Plenty of margin for a 0.3 A valve. |
 | S1–S3 | Tactile buttons | Pressed by the front pad |
-| — | Buzzer | Centre of the board |
+| — | Buzzer (marked THDZ) | Centre of the board |
 | DC1 | Barrel jack | 24 VAC in from the adapter |
-| RV1 + yellow disc (marked XF250) | Input protection | Varistor and what looks like a PTC fuse. *Unconfirmed.* |
-| — | Buck converter (inductor "101") with 50 V electrolytics | Makes the low-voltage rail from the 24 VAC |
-| CON1 (3-pin), CON2 (2-pin) | Unpopulated headers next to the module | Probably UART/programming. *Pinout unconfirmed.* |
+| RV1 + yellow disc (marked `X72 XF250`) | Input protection | Blue disc at RV1 and a large yellow disc across the AC input. Probably a varistor and a PTC fuse. *Unconfirmed.* |
+| U3, D2, D3 | Rectifier area next to RV1 | Turns the 24 VAC into DC for the buck converter. *Unconfirmed.* |
+| U1 + L1 ("101") + SS310 | **XLSEMI XL7046** buck converter, 100 µH inductor, SS310 Schottky, 100 µF 50 V caps | Makes the low-voltage rail from the rectified 24 VAC (220 µF 16 V on its output) |
+| U2, U4 | Small regulators next to the 220 µF 10 V caps | Likely the 3.3 V rail(s) for the CB3S and the MCU. Markings not read. |
+| CON1 (3-pin), CON2 (2-pin) | Unpopulated headers right next to the CB3S (square pad = pin 1) | Probably the module's programming pins. *Pinout unconfirmed.* |
+| J2 (back) | 4-pin header labelled **GND, SWDK, SWCLK, VCC** | **SWD** for the N32G452 (SWDK is the board's spelling of SWDIO) |
+| J5 (back) | 4-pin header labelled **GND, TX, RX, VCC** | A **UART** breakout. Whether it is the CB3S ↔ MCU link or an MCU debug port is *unconfirmed*. |
+| — | 4 holes labelled **V K O G** near RV1 | Unpopulated. Purpose unknown, perhaps a sensor or a variant option. |
 
-Terminal block (push-in, top to bottom): **COM, COM, Z1–Z8, IN, IN**. The manual
-doesn't mention the **IN** pair. It is probably a rain or sensor input.
-*Unconfirmed.*
+Terminal block (push-in, left to right): **COM, COM, Z1–Z8, ACIN, ACIN**. The
+ACIN pair is a second way to feed the 24 VAC, as an alternative to the barrel
+jack. It is **not** a sensor input.
+
+Near the coin cell there is a printed batch label (`SA-24` and a code). It is
+blurred in the photos because part of it may be unit-specific.
+
+### More photos
+
+| | |
+|---|---|
+| ![Back of the board](back.jpg) Back: J5 UART (left, among the terminal pins) and J2 SWD (right) | ![Terminal block](terminals.jpg) Terminals: COM, COM, Z1–Z8, ACIN, ACIN |
+| ![J5 UART header](back-j5-uart.jpg) J5: GND, TX, RX, VCC | ![J2 SWD header](back-j2-swd.jpg) J2: GND, SWDK, SWCLK, VCC |
+| ![CB3S and CON1/CON2](cb3s-headers.jpg) CB3S with CON1/CON2 next to it | ![MCU, RTC and battery](mcu-rtc-battery.jpg) N32G452, HT1381 and CR1220 |
+| ![Power supply](power-supply.jpg) Input protection, rectifier and XL7046 buck | ![Triacs and buttons](triacs-buttons.jpg) T405Q-600 triacs U8–U12 and buttons S2/S3 |
 
 ## What this means for ESPHome
 
@@ -92,8 +109,9 @@ pair, and reports:
 
 The plan for ESPHome is:
 
-1. Back up the CB3S flash first, with
-   [ltchiptool](https://github.com/libretiny-eu/ltchiptool) over UART.
+1. Optionally back up the CB3S flash, with
+   [ltchiptool](https://github.com/libretiny-eu/ltchiptool) over UART. ESPHome
+   doesn't need anything from it: the MCU reports its datapoints at boot.
 2. Flash ESPHome on the CB3S (`bk72xx`, board `cb3s`) with the
    [`tuya:` component](https://esphome.io/components/tuya.html). On boot,
    ESPHome logs every datapoint the MCU reports. Map those to valve switches.
@@ -106,6 +124,13 @@ Things to sort out before flashing:
   Elektroda unit this blocked flashing, and desoldering the module was what
   worked. Holding the MCU in reset or lifting its TX line may avoid that.
   *Untested here.*
+- **Which header to use.** With the board unpowered, check continuity between
+  the CB3S's TX1/RX1 pins
+  ([CB3S pinout](https://docs.libretiny.eu/boards/cb3s/)) and the holes of J5
+  and CON1/CON2. A header that matches is the easiest place to attach the USB
+  adapter, with no soldering on the module.
+- **J2 (SWD)** reaches the MCU, not the CB3S. It isn't needed for ESPHome, and
+  the MCU's firmware stays as it is.
 - **Power.** Run the board from its own 24 VAC adapter while flashing. Don't also
   feed 3.3 V from the USB adapter.
 - If the CB3S can't be flashed, a small ESP32-C3 board wired to its pads (3V3,
