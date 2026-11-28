@@ -70,8 +70,8 @@ Terminal block (push-in, left to right): **COM, COM, Z1–Z8, ACIN, ACIN**. The
 ACIN pair is a second way to feed the 24 VAC, as an alternative to the barrel
 jack. It is **not** a sensor input.
 
-Near the coin cell there is a printed batch label (`SA-24` and a code). It is
-blurred in the photos because part of it may be unit-specific.
+Near the coin cell there is a printed batch label: `SA-24`, a code, and `243`
+(perhaps the production week).
 
 ### More photos
 
