@@ -61,9 +61,10 @@ PCB silkscreen: **`SH_07X_DS_1348C50_V1`**.
 | U3, D2, D3 | Rectifier area next to RV1 | Turns the 24 VAC into DC for the buck converter. *Unconfirmed.* |
 | U1 + L1 ("101") + SS310 | **XLSEMI XL7046** buck converter, 100 µH inductor, SS310 Schottky, 100 µF 50 V caps | Makes the low-voltage rail from the rectified 24 VAC (220 µF 16 V on its output) |
 | U2, U4 | Small regulators next to the 220 µF 10 V caps | Likely the 3.3 V rail(s) for the CB3S and the MCU. Markings not read. |
-| CON1 (3-pin), CON2 (2-pin) | Unpopulated headers right next to the CB3S (square pad = pin 1) | Probably the module's programming pins. *Pinout unconfirmed.* |
+| CON1 (3-pin) | Unpopulated header right next to the CB3S | **GND, TX1, RX1** (square pad = GND, then TX1 = CB3S pin 16 / P11, then RX1 = pin 15 / P10). The CB3S flashing header. Checked with a multimeter. |
+| CON2 (2-pin) | Unpopulated header below CON1 | **GND, TX2** (square pad = GND, then CB3S pin 11 / P0 / TX2): the Beken log output. Checked with a multimeter. |
 | J2 (back) | 4-pin header labelled **GND, SWDK, SWCLK, VCC** | **SWD** for the N32G452 (SWDK is the board's spelling of SWDIO) |
-| J5 (back) | 4-pin header labelled **GND, TX, RX, VCC** | A **UART** breakout. Whether it is the CB3S ↔ MCU link or an MCU debug port is *unconfirmed*. |
+| J5 (back) | 4-pin header labelled **GND, TX, RX, VCC** | A **UART** breakout with **no continuity to the CB3S's TX1/RX1**, so probably the MCU's own debug/factory port. Not needed for flashing. |
 | — | 4 holes labelled **V K O G** near RV1 | Unpopulated. Purpose unknown, perhaps a sensor or a variant option. |
 
 Terminal block (push-in, left to right): **COM, COM, Z1–Z8, ACIN, ACIN**. The
@@ -124,11 +125,12 @@ Things to sort out before flashing:
   Elektroda unit this blocked flashing, and desoldering the module was what
   worked. Holding the MCU in reset or lifting its TX line may avoid that.
   *Untested here.*
-- **Which header to use.** With the board unpowered, check continuity between
-  the CB3S's TX1/RX1 pins
-  ([CB3S pinout](https://docs.libretiny.eu/boards/cb3s/)) and the holes of J5
-  and CON1/CON2. A header that matches is the easiest place to attach the USB
-  adapter, with no soldering on the module.
+- **Which header to use: CON1** (GND, TX1, RX1). Connect the USB adapter's RX
+  to TX1 and its TX to RX1, without soldering on the module
+  ([CB3S pinout](https://docs.libretiny.eu/boards/cb3s/)). CEN is not broken
+  out: briefly short the CB3S's top-left pin (pin 1) to GND, or power-cycle the
+  board, to enter download mode. CON2 carries TX2, so ESPHome's logs can go
+  there (`logger: hardware_uart: UART2`) while UART1 talks to the MCU.
 - **J2 (SWD)** reaches the MCU, not the CB3S. It isn't needed for ESPHome, and
   the MCU's firmware stays as it is.
 - **Power.** Run the board from its own 24 VAC adapter while flashing. Don't also
