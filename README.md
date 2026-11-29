@@ -44,11 +44,11 @@ external_components:
 
 ### Teardowns
 
-Hardware notes for devices that don't have a package yet.
+Hardware notes and working configs for devices that don't have a package yet.
 
 | Device | What's there |
 |---|---|
-| [`gadnic-riegaut6`](esphome/devices/gadnic-riegaut6/) | 8-zone 24 VAC Wi-Fi irrigation controller (Tuya, CB3S + separate MCU). Board photos and parts, how to flash the CB3S in place (MCU held in reset, patched ltchiptool), the stock firmware dump and what its decompile shows, and a TuyaMCU discovery config. **Zones not mapped yet.** |
+| [`gadnic-riegaut6`](esphome/devices/gadnic-riegaut6/) | 8-zone 24 VAC Wi-Fi irrigation controller (Tuya, CB3S + separate MCU). Board photos and parts, how to flash the CB3S in place (MCU held in reset, patched ltchiptool), the stock firmware and its decompile, the tested zone mapping, and a working example config with the fix for the CB3S dropping off the network. |
 
 ## Conventions
 

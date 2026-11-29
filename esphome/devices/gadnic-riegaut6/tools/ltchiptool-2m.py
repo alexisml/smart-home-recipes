@@ -14,6 +14,10 @@ Patches, all applied by monkeypatching bk7231tools before ltchiptool's CLI runs:
 3. Resume: sectors whose flash content already matches are skipped (CRC compare),
    so re-running the same write after a dropout keeps the progress.
    LT_SKIP_SAME=0 disables it.
+4. Unknown flash ID: bk7231tools' unprotect step needs a known ID and aborts on
+   00 00 00. Instead, read status register 1: if no block-protect bits are set,
+   skip unprotect; if some are, abort without writing the register; if it can't
+   be read, carry on and rely on the per-sector CRC check.
 
 Usage: same arguments as ltchiptool, run with the Python that has ltchiptool:
   python ltchiptool-2m.py flash read bk7231n dump.bin -d PORT -s 0 -l 0x200000 -t 300
@@ -53,6 +57,43 @@ def _flash_read_id(self, cmd: int = 0x9F) -> dict:
 
 
 BK7231SerialCmdLLFlash.flash_read_id = _flash_read_id
+
+
+# Without P24 low at reset this bootloader reads the flash ID as 00 00 00, and
+# bk7231tools' flash_unprotect then aborts ("Flash ID not known") before any
+# write. Unprotect only clears the block-protect bits, so instead: read status
+# register 1 and continue if BP0-BP4 are already clear (they read 0x00 on this
+# board). If they are set, abort without touching the register. If it can't
+# even be read, continue anyway: every sector is CRC-checked after writing, so
+# a protected flash shows up as a failed write, not as bad data.
+# Not exercised on hardware yet: the one write without P24 read the ID fine.
+from bk7231tools.serial.cmd_hl_flash import BK7231SerialCmdHLFlash  # noqa: E402
+
+_orig_unprotect = BK7231SerialCmdHLFlash.flash_unprotect
+
+
+def _flash_unprotect(self, mask: int = 0b0100000001111100) -> None:
+    try:
+        return _orig_unprotect(self, mask)
+    except ValueError as e:
+        if "Flash ID not known" not in str(e):
+            raise
+    try:
+        sr1 = self.flash_read_sr(size=1)
+    except Exception as e:  # noqa: BLE001
+        print(f"W: unknown flash ID, status register unreadable ({e}); "
+              "skipping unprotect, relying on per-sector CRC", file=sys.stderr)
+        return
+    if sr1 & 0x7C:
+        raise ValueError(
+            f"Unknown flash ID and block-protect bits are set (SR1=0x{sr1:02X}); "
+            "not writing the status register blind. Retry with P24 low at reset."
+        )
+    print(f"W: unknown flash ID, SR1=0x{sr1:02X} (not protected); skipping unprotect",
+          file=sys.stderr)
+
+
+BK7231SerialCmdHLFlash.flash_unprotect = _flash_unprotect
 
 
 # Write each 4 KiB sector as 32 x 128-byte BkFlashWriteCmnd packets instead of

@@ -1,0 +1,246 @@
+# Gadnic RIEGAUT6 / SH-07X 8-zone irrigation controller: ESPHome on the CB3S
+# Wi-Fi module. The Nations N32G452 MCU keeps running the triacs, buttons,
+# LEDs, buzzer and its HT1381 clock; ESPHome talks to it over TuyaMCU.
+#
+# Tested on one unit: the zone mapping below was checked with a meter on the
+# terminals, and the front buttons sync back. See the README for flashing,
+# the Wi-Fi fix and what each datapoint does.
+
+substitutions:
+  # Pick the final name before the first flash: it becomes the hostname and the
+  # Home Assistant device, and entity unique ids derive from it.
+  name: irrigation-controller
+  friendly_name: Irrigation controller
+  # Every zone switches itself off after this long, however it was started
+  # (Home Assistant, the web page, the front buttons or the MCU itself).
+  zone_max_runtime: 30min
+  # resilience package: clocks, reboot timeouts, fallback hotspot.
+  resilience_timezone: America/Montevideo
+  resilience_ap_password: !secret ap_password
+  # The MCU keeps working while Home Assistant is down; no need to reboot soon.
+  resilience_api_reboot_timeout: 2h
+  # An NTP server by IP first: on this unit, NTP by name never got out (DNS),
+  # by IP it synced within seconds. Pick servers that suit your network.
+  resilience_ntp_server_1: 162.159.200.1
+  resilience_ntp_server_2: pool.ntp.org
+  resilience_ntp_server_3: time.cloudflare.com
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  # Without this the CB3S associates and gets its DHCP lease, then stops
+  # answering ping/ARP after 1-25 minutes while it keeps running: LibreTiny's
+  # lwipopts.h sets the obsolete DHCP_DOES_ARP_CHECK, so lwIP 2.2 keeps address
+  # conflict detection on (libretiny-eu/libretiny#316). Needs a clean build.
+  platformio_options:
+    build_flags:
+      - -DLWIP_DHCP_DOES_ACD_CHECK=0
+
+bk72xx:
+  board: cb3s
+
+# UART1 (TX1/RX1, CON1) belongs to the MCU, so logs go out on UART2 (TX2, CON2).
+logger:
+  level: DEBUG
+  hardware_uart: UART2
+
+api:
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  ap:
+    ssid: ${name}
+    ap_timeout: 2min
+
+# No login: anyone on this network can switch the zones from it.
+web_server:
+  port: 80
+  version: 3
+
+uart:
+  id: mcu_uart
+  tx_pin: TX1
+  rx_pin: RX1
+  # From the stock firmware's storage (baud_cfg = 9600).
+  baud_rate: 9600
+
+# time_id answers the MCU's local-time request, so it sets its HT1381 clock.
+tuya:
+  uart_id: mcu_uart
+  time_id: resilience_time
+
+packages:
+  resilience:
+    url: https://github.com/alexisml/smart-home-recipes
+    ref: main
+    files: [esphome/common/resilience/resilience.yaml]
+    refresh: 1d
+  diagnostics:
+    url: https://github.com/alexisml/smart-home-recipes
+    ref: main
+    files: [esphome/common/diagnostics/diagnostics.yaml]
+    refresh: 1d
+
+# Zones 1-6 are dp101-106, zones 7 and 8 are dp110 and dp111. dp1 and dp109
+# switch ALL zones on at once and are left out on purpose (see the README).
+switch:
+  - platform: tuya
+    id: zone_1
+    name: Zone 1
+    switch_datapoint: 101
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_1_limit
+    on_turn_off:
+      - script.stop: zone_1_limit
+  - platform: tuya
+    id: zone_2
+    name: Zone 2
+    switch_datapoint: 102
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_2_limit
+    on_turn_off:
+      - script.stop: zone_2_limit
+  - platform: tuya
+    id: zone_3
+    name: Zone 3
+    switch_datapoint: 103
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_3_limit
+    on_turn_off:
+      - script.stop: zone_3_limit
+  - platform: tuya
+    id: zone_4
+    name: Zone 4
+    switch_datapoint: 104
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_4_limit
+    on_turn_off:
+      - script.stop: zone_4_limit
+  - platform: tuya
+    id: zone_5
+    name: Zone 5
+    switch_datapoint: 105
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_5_limit
+    on_turn_off:
+      - script.stop: zone_5_limit
+  - platform: tuya
+    id: zone_6
+    name: Zone 6
+    switch_datapoint: 106
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_6_limit
+    on_turn_off:
+      - script.stop: zone_6_limit
+  - platform: tuya
+    id: zone_7
+    name: Zone 7
+    switch_datapoint: 110
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_7_limit
+    on_turn_off:
+      - script.stop: zone_7_limit
+  - platform: tuya
+    id: zone_8
+    name: Zone 8
+    switch_datapoint: 111
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - script.execute: zone_8_limit
+    on_turn_off:
+      - script.stop: zone_8_limit
+
+script:
+  - id: zone_1_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 1: max runtime reached, turning off"
+      - switch.turn_off: zone_1
+  - id: zone_2_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 2: max runtime reached, turning off"
+      - switch.turn_off: zone_2
+  - id: zone_3_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 3: max runtime reached, turning off"
+      - switch.turn_off: zone_3
+  - id: zone_4_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 4: max runtime reached, turning off"
+      - switch.turn_off: zone_4
+  - id: zone_5_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 5: max runtime reached, turning off"
+      - switch.turn_off: zone_5
+  - id: zone_6_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 6: max runtime reached, turning off"
+      - switch.turn_off: zone_6
+  - id: zone_7_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 7: max runtime reached, turning off"
+      - switch.turn_off: zone_7
+  - id: zone_8_limit
+    mode: restart
+    then:
+      - delay: ${zone_max_runtime}
+      - logger.log:
+          level: WARN
+          format: "Zone 8: max runtime reached, turning off"
+      - switch.turn_off: zone_8
+
+# Unknown datapoints, read-only. dp107 (raw, FF) probably holds the stock app's
+# timers; dp108 (enum, 0) accepted any value with no visible effect.
+sensor:
+  - platform: tuya
+    id: dp108_enum
+    name: DP108 (enum)
+    sensor_datapoint: 108
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: tuya
+    id: dp107_raw
+    name: DP107 (raw)
+    sensor_datapoint: 107
+    entity_category: diagnostic

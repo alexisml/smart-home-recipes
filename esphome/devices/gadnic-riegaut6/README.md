@@ -1,7 +1,11 @@
 # Gadnic RIEGAUT6: 8-zone Wi-Fi irrigation controller (teardown + ESPHome)
 
-**Status: ESPHome runs on the Wi-Fi module and talks to the MCU. Zones are not
-mapped yet, so there is no package, only a [discovery config](discovery.yaml).**
+**Status: working on one unit.** ESPHome runs on the Wi-Fi module, all 8 zones
+are mapped and checked with a meter on the terminals, and the front buttons sync
+back. Use [`example.yaml`](example.yaml). Two things are required that aren't
+obvious: a **build flag** that stops it dropping off the network (see
+[Wi-Fi](#wi-fi-the-network-drop-and-its-fix)), and a **zone time limit**, because
+the MCU happily runs all 8 valves at once.
 
 This page records what is inside the unit, the stock firmware (dumped, and
 the app decompiled), and how the CB3S was flashed **without desoldering it**.
@@ -126,9 +130,10 @@ write. Read the whole section first.
 2. **This CB3S's bootloader (`BK7231N_1_0_1`, "Unknown bootloader CRC
    0xB7BFA0CE") misbehaves**, as in
    [ltchiptool #29](https://github.com/libretiny-eu/ltchiptool/issues/29):
-   - With P24 floating at reset, it reads the flash ID as `00 00 00`.
+   - With P24 floating at reset, it *sometimes* reads the flash ID as `00 00 00`.
      ltchiptool then thinks the flash is 1 byte and refuses to read or write.
-     **Pulling P24 low at reset** gives the real ID, `EB 60 15` (2 MiB).
+     **Pulling P24 low at reset** gives the real ID, `EB 60 15` (2 MiB). On a
+     later session the ID read fine without P24, so try without it first.
    - The normal 4 KiB write packet makes it go silent. Small packets work.
 
 ### Where the pins are
@@ -141,7 +146,7 @@ write. Read the whole section first.
 |---|---|---|
 | GND, TX1, RX1 | **CON1** (square pad = GND) | Adapter GND / RX / TX. Adapter RX goes to TX1, adapter TX to RX1. |
 | CEN | CB3S **pin 1** (top-left) | GND jumper: holds the CB3S off; pull it to boot into download mode |
-| P24 | CB3S **pin 6** (left side) | GND jumper, parked for the whole run (flash ID fix) |
+| P24 | CB3S **pin 6** (left side) | **Optional.** GND jumper parked for the whole run, only if the flash ID reads `00 00 00` and writes fail |
 | NRST | N32G452 **pin 7** (LQFP-48, count down the left side from the dot corner) | Hold to GND for the whole run (silences the MCU) |
 | VDDA | N32G452 **pin 9** | **3.3 V. Never short it.** Pins 6 (OSC_OUT) and 8 (VSSA, ground) are harmless if bridged. |
 
@@ -154,7 +159,8 @@ The N32G452 follows the STM32F103 LQFP-48 pinout (5/6 OSC, 7 NRST, 8 VSSA,
    the adapter alone can't power both chips, and back-powering through TX/RX
    gave a "1 B flash" link with garbage. Unplug the adapter before applying
    24 VAC, then plug it back in.
-2. Park GND jumpers on **P24** and **CEN**.
+2. Park a GND jumper on **CEN** (and on **P24** too, if a previous try showed
+   `flash ID read: 00 00 00` and failed).
 3. Start the tool (see below) with a long timeout (`-t 300`).
 4. Hold **pin 7 to GND** and keep holding it.
 5. Pull **only the CEN jumper**. The CB3S boots into download mode and links.
@@ -178,6 +184,8 @@ Reads (the stock dump) survived this much better than writes. A read sends
 short commands and gets the data back on TX1; a write streams everything over
 RX1, the line the MCU disturbs. Here, about one write in four got through.
 One session took about a dozen tries, and every try needs re-parking CEN.
+(The latest one, with a steady hold and the resume patch below, went through
+first time.)
 Brace your hand, use a sharp probe on the lead itself, or better, clamp it.
 An SWD probe on J2 that halts the MCU would avoid this entirely. *Not tried.*
 
@@ -196,6 +204,10 @@ bk7231tools at runtime:
   skips it when it already matches. When a run dies, run the same command again
   and it continues where the last one stopped. This is what finally got the
   last write through.
+- **Copes with an unknown flash ID**: if the ID reads `00 00 00`, it checks
+  the flash's protection bits instead of aborting, and writes only if they are
+  clear (they were on this unit). Not needed so far: the run without P24 read
+  the ID fine.
 
 Run it with the Python that has ltchiptool installed:
 
@@ -220,44 +232,113 @@ Settings: `LT_CHUNK` (packet size, 0 = stock 4 KiB), `LT_CHUNK_DELAY_MS`,
 
 ## Running ESPHome
 
-Use [`discovery.yaml`](discovery.yaml): `bk72xx` / `cb3s`, the `tuya:`
-component on UART1 at **9600**, and logs on UART2.
+Use [`example.yaml`](example.yaml): `bk72xx` / `cb3s`, the `tuya:` component on
+UART1 at **9600**, logs on UART2, the Wi-Fi fix below, a 30-minute limit per
+zone, and the [`resilience`](../../common/resilience/) and
+[`diagnostics`](../../common/diagnostics/) packages. Build it with any recent
+ESPHome; it was tested with 2026.10.2.
 
-At boot the MCU answers the heartbeat, reports
-`{"p":"krvsermlavj3lypv","v":"1.0.10","m":0}`, and sends these datapoints:
+At boot the MCU answers the heartbeat and reports
+`{"p":"krvsermlavj3lypv","v":"1.0.10","m":0}`.
 
-| dpID | Type | At boot | Guess |
-|---|---|---|---|
-| 1 | switch | off | *unmapped* (master / run all?) |
-| 101–106 | switch | off | *unmapped*, probably zones |
-| 107 | raw | `FF` | *unmapped*, maybe a bitmask |
-| 108 | enum | 0 | *unmapped*, maybe a mode |
-| 109, 110, 111 | switch | off | *unmapped* |
+### Datapoints
 
-That's 10 switches for 8 zones, and 101–106 then 109–111 isn't contiguous.
-Map them by toggling one at a time and watching the zone LEDs. The Elektroda
-4-zone unit used 101–104. **Add a maximum runtime per zone**: a triac that
-fails short keeps the valve open.
+Mapped by switching each one and checking the terminals with a meter
+(nothing connected):
 
-`[E][tuya] Invalid command (0x20) received` after Wi-Fi connects is harmless.
-It is the MCU asking for weather data (see below).
+| dpID | Type | What it does |
+|---|---|---|
+| 101–106 | switch | **Zones 1–6** |
+| 110 | switch | **Zone 7** |
+| 111 | switch | **Zone 8** |
+| 1 | switch | **All zones on.** They come on one per second and then **stay on together**. Turning dp1 off again does *not* turn them off; switch each zone off. |
+| 109 | switch | Same as dp1: all zones on |
+| 107 | raw | `FF`. Probably the stock app's timers. Not touched. |
+| 108 | enum | `0`. Accepted 1, 2, 3 and 9 with no visible effect, and reported each back. Unknown. |
 
-### Wi-Fi: build with ESPHome 2026.10.2
+dp1 and dp109 aren't in the example on purpose: eight 24 VAC solenoids at once
+may be more than the 2 A adapter gives, and nothing needs it.
 
-On ESPHome **2026.11.0** (LibreTiny 1.14.0, Beken BDK 3.0.78) this unit
-associated, got an IP, and logged "Connected". Then it stopped answering ping
-and the API, with no reboot and no Wi-Fi error in its log. `power_save_mode:
-none` didn't help. That matches the open
-[esphome#22977](https://github.com/esphome/esphome/issues/22977) (BK7231N
-unreachable on 2026.11.0, fine on 2026.10.2).
+**Add a maximum runtime per zone.** The example's `on_turn_on` script turns
+each zone off after `zone_max_runtime`. It also fires when the MCU reports a
+zone on (front buttons, its own timers), so it covers those too. A triac that
+fails short is not covered by any software.
 
-Built with **ESPHome 2026.10.2** (LibreTiny 1.13.0, BDK 3.0.33), it stays
-reachable. One drop on 2026.10.2 happened while it was associated to a far
-access point at -78 dBm; on the near one (-50 dBm) a 10-minute check lost 2 of
-295 pings. *Longer-term stability not confirmed yet.* If your ESPHome
-dashboard is newer, build this device in a separate `pip install
-esphome==2026.10.2` environment until the issue is fixed, and don't let the
-dashboard update it.
+### Front panel
+
+Every panel action is reported to ESPHome straight away:
+
+| Buttons (circle = SELECT, ◀ = UP, ▶ = DOWN) | Effect | Reported as |
+|---|---|---|
+| ◀ short | Beep, a zone LED blinks (selects the zone) | nothing |
+| ◀ then SELECT | That zone on; SELECT again turns it off | its zone dp on / off |
+| Hold ▶ | Cancel all | every zone dp off |
+| Hold ◀ ~5 s | **All 8 zones on**, one per second, staying on together (the manual says "one zone at a time"; it isn't) | each zone dp on |
+
+Not tested: holding SELECT (Wi-Fi pairing: the MCU would ask the module to
+reset Wi-Fi) and holding ◀ at power-on (MCU reset).
+
+### LEDs and buzzer
+
+- **Wi-Fi LED: red while an ESPHome API client (Home Assistant) is
+  connected, off otherwise.** ESPHome's `tuya:` sends Wi-Fi state `0x04`
+  ("cloud") only while an API client is connected and `0x03` ("router")
+  otherwise, and this MCU only lights the LED for `0x04`. So until the device
+  is in Home Assistant the LED stays dark, and that's fine.
+- **Power LED (green) and buzzer: driven by the MCU** (the power LED goes out
+  while the MCU is held in reset). No datapoint controls them.
+- **Zone LEDs** follow the zones.
+
+### Clock
+
+The MCU keeps time on the HT1381 and asks the Wi-Fi module for the local time
+(Tuya `0x1C`). With `tuya: time_id:` pointing at an SNTP clock, ESPHome answers
+within seconds of boot (`Sending local time` in the log). With only Home
+Assistant time, it answers once HA connects.
+
+On this unit, NTP servers given **by name** never synced: the flow log showed DNS
+queries and no NTP traffic at all. The same config with an **IP address first**
+synced immediately. Hence the IP-first server list in the example.
+
+`[E][tuya] Invalid command (0x20) received` after Wi-Fi connects is harmless:
+it's the MCU asking for weather data, right after the module reports
+"cloud" (see [the decompile](#what-the-decompile-shows)).
+
+### Wi-Fi: the network drop and its fix
+
+**Symptom:** the CB3S associates, gets its DHCP lease, ESPHome logs
+"Connected", and then within 1–25 minutes it stops answering ping, the API
+and the web page. It keeps running and logging normally over serial. The AP
+still lists it as connected with a strong signal, the gateway's own ping test
+fails, and forcing a reconnect from the AP doesn't help. Power-cycling
+sometimes gave a short window, and sometimes not even that.
+
+**Cause:** [libretiny-eu/libretiny#316](https://github.com/libretiny-eu/libretiny/issues/316).
+LibreTiny's `library-lwip/port/lwipopts.h` still sets the old
+`DHCP_DOES_ARP_CHECK (0)`, but lwIP 2.2.0 uses `LWIP_DHCP_DOES_ACD_CHECK`,
+which defaults on. The firmware contained `acd_*` and `dhcp_conflict_callback`.
+Both LibreTiny 1.13.0 (ESPHome 2026.10.x) and 1.14.0 (2026.11.x) have it.
+
+**Fix:** in `esphome:`
+
+```yaml
+  platformio_options:
+    build_flags:
+      - -DLWIP_DHCP_DOES_ACD_CHECK=0
+```
+
+Do a **clean build** (*Clean Build Files* in the dashboard); the ACD symbols
+should then be gone from the ELF. With it, the unit has stayed reachable,
+apart from isolated 1–8 s ping gaps. *Long-term run still in progress.*
+
+**Things that did not help:** `power_save_mode: none` (kept anyway, it's
+mains powered), ESPHome 2026.10.2 instead of 2026.11.0 (the
+[2026.11 BK72xx report](https://github.com/esphome/esphome/issues/22977) looked
+like the same thing but isn't the whole story), and UniFi SSID settings.
+*Not yet tried: 2026.11.x with the flag.*
+
+**If a build drops it off the network**, you can't update it over Wi-Fi any
+more, so it's back to serial. Keep the adapter handy when trying new builds.
 
 ## The stock firmware
 
@@ -311,9 +392,13 @@ role, so there is nothing else on the CB3S to replicate.
 - J3r3Xy and markrudling in
   [ltchiptool #29](https://github.com/libretiny-eu/ltchiptool/issues/29): pull
   P24 low at reset to get a real flash ID from this bootloader
+- devsaurus and bennydiamond in
+  [libretiny#316](https://github.com/libretiny-eu/libretiny/issues/316): the
+  lwIP ACD cause and the `-DLWIP_DHCP_DOES_ACD_CHECK=0` fix, including the
+  UniFi report
 - plplaaa2 and bdraco in
   [esphome#22977](https://github.com/esphome/esphome/issues/22977): the
-  2026.11.0 BK72xx Wi-Fi regression and the 2026.10.2 workaround
+  2026.11.0 BK72xx Wi-Fi report, the first lead
 - [gnacho/esphome-tuya-8zone-valve](https://github.com/gnacho/esphome-tuya-8zone-valve):
   the TY-W-8L board this one turned out *not* to be, and a useful reference for
   flashing BK7231N irrigation controllers
