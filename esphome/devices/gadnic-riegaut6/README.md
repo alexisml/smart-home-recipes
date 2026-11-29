@@ -101,6 +101,11 @@ turns all 8 on together (see [Front panel](firmware.md#front-panel)).
 - plplaaa2 and bdraco in
   [esphome#22977](https://github.com/esphome/esphome/issues/22977): the
   2026.11.0 BK72xx Wi-Fi report, the first lead
+- [make-all/tuya-local](https://github.com/make-all/tuya-local) and the people
+  in its issues [#2143](https://github.com/make-all/tuya-local/issues/2143) and
+  [#5897](https://github.com/make-all/tuya-local/issues/5897): the SH07 config
+  with this product key, and the meaning and layout of dp107 (schedules) and
+  dp108 (weather)
 - [gnacho/esphome-tuya-8zone-valve](https://github.com/gnacho/esphome-tuya-8zone-valve):
   the TY-W-8L board this one turned out *not* to be, and a useful reference for
   flashing BK7231N irrigation controllers

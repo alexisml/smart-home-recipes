@@ -95,11 +95,58 @@ Mapped by switching each one and checking the terminals with a meter
 | 111 | switch | **Zone 8** |
 | 1 | switch | **All zones on.** They come on one per second and then **stay on together**. Turning dp1 off again does *not* turn them off; switch each zone off. |
 | 109 | switch | Same as dp1: all zones on |
-| 107 | raw | `FF`. Probably the stock app's timers. Not touched. |
-| 108 | enum | `0`. Accepted 1, 2, 3 and 9 with no visible effect, and reported each back. Unknown. |
+| 107 | raw | **The MCU's own schedule table** (up to 10 programs). `FF` = none stored. Read-only in the package as *MCU schedules (raw)*. See [below](#dp107-the-mcus-schedules). |
+| 108 | enum | **The weather the Tuya cloud last sent.** `0` without the cloud. Accepted 1, 2, 3 and 9 and reported each back, with no visible effect. Read-only in the package as *MCU weather*. See [below](#dp108-weather). |
 
 dp1 and dp109 aren't in the package on purpose: eight 24 VAC solenoids at once
 may be more than the 2 A adapter gives, and nothing needs it.
+
+dp107 and dp108 were identified from
+[tuya-local's SH07 config](https://github.com/make-all/tuya-local/blob/main/custom_components/tuya_local/devices/sh07_sprinkler_controller.yaml),
+which lists this unit's product key (`krvsermlavj3lypv`) with the same zone
+map, and from two of its issues with real values. In Tuya's cloud the device is
+model `SH07X_GM`, category `sfkzq`.
+
+### dp107: the MCU's schedules
+
+The stock app's programs are stored and run **by the MCU** with its own
+clock, not by the Wi-Fi module. So a program written here would keep watering
+even with no Wi-Fi at all. The package's time limit and history would still
+see those runs, because the MCU reports each zone turning on.
+
+Layout, from [tuya-local #2143](https://github.com/make-all/tuya-local/issues/2143)
+and a sample on this product key in
+[#5897](https://github.com/make-all/tuya-local/issues/5897) (decoded and
+checked):
+
+```
+FF                                   start of the table
+FF nn  en  HH MM  days  cyc  soak  wx  (zone min)...   one program
+```
+
+| Field | Meaning |
+|---|---|
+| `nn` | Program number, 1–10 |
+| `en` | `01` enabled, `00` disabled |
+| `HH MM` | Start time, hours and minutes as bytes |
+| `days` | Weekday bitmask. `FE` = every day; `AA` = Sun/Tue/Thu/Sat, which suggests bits 1–7 = Sun–Sat (*unconfirmed*) |
+| `cyc`, `soak` | Cycle and soak minutes |
+| `wx` | Smart weather: `01` = skip on rainy or snowy days (from dp108) |
+| `zone min` | Zone number (1–8, so zone 7 is `07`, not its dp) and its minutes; repeats until the next `FF` |
+
+For example `FF 02 01 01 0F 2A 0C 06 01 02 0C 03 0C …` is program 2,
+enabled, 01:15, days `2A`, cycle 12, soak 6, smart weather on, then zones 2
+and 3 for 12 min each, and so on.
+
+*Not tried here:* writing a program to dp107 from ESPHome.
+
+### dp108: weather
+
+Set by the Tuya cloud (sunny / cloudy / rainy / snowy) for the smart-weather
+skip; a cloud-connected unit reported `cloudy`. Without the cloud nobody sends
+it, so it stays `0`. The index order is *unconfirmed* (likely 0 sunny,
+1 cloudy, 2 rainy, 3 snowy). The MCU's `0x20` weather request (see
+[Clock](#clock)) is probably how it asks for this.
 
 ## Front panel
 

@@ -37,6 +37,8 @@ substitutions:
   gadnic_zone_max_runtime_name: Zone max runtime
   gadnic_one_zone_name: One zone at a time
   gadnic_watering_name: Watering
+  gadnic_mcu_schedules_name: MCU schedules (raw)
+  gadnic_mcu_weather_name: MCU weather
 
 esphome:
   # Without this the CB3S associates and gets its DHCP lease, then stops
@@ -129,18 +131,24 @@ binary_sensor:
       return id(zone_1).state || id(zone_2).state || id(zone_3).state || id(zone_4).state ||
              id(zone_5).state || id(zone_6).state || id(zone_7).state || id(zone_8).state;
 
-# Unknown datapoints, read-only. dp107 (raw, FF) probably holds the stock app's
-# timers; dp108 (enum, 0) accepted any value with no visible effect.
+# Read-only. See firmware.md, "Datapoints".
+# dp108: the weather the Tuya cloud last sent (enum; 0 without the cloud).
+# Index order unconfirmed, likely 0 sunny, 1 cloudy, 2 rainy, 3 snowy. The
+# MCU's own schedules use it to skip watering on rainy or snowy days.
 sensor:
   - platform: tuya
-    id: dp108_enum
-    name: DP108 (enum)
+    id: mcu_weather
+    name: ${gadnic_mcu_weather_name}
     sensor_datapoint: 108
+    icon: mdi:weather-partly-cloudy
     entity_category: diagnostic
 
 text_sensor:
+  # dp107: the MCU's own schedule table (raw, up to 10 programs). "FF" alone =
+  # no programs stored.
   - platform: tuya
-    id: dp107_raw
-    name: DP107 (raw)
+    id: mcu_schedules
+    name: ${gadnic_mcu_schedules_name}
     sensor_datapoint: 107
+    icon: mdi:calendar-clock-outline
     entity_category: diagnostic
