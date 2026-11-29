@@ -1,0 +1,71 @@
+# Gadnic RIEGAUT6 / SH-07X 8-zone irrigation controller: ESPHome on the CB3S
+# Wi-Fi module. The Nations N32G452 MCU keeps running the zones, buttons, LEDs,
+# buzzer and its HT1381 clock; ESPHome only talks to it over TuyaMCU.
+#
+# This is a DISCOVERY config: it exposes no zone switches on purpose. Flash it,
+# read the "Datapoint N" lines the tuya component logs, then add one switch per
+# zone once you have confirmed which datapoint drives which zone.
+#
+# Build it with ESPHome 2026.10.2, not 2026.11.x: see the README's "Wi-Fi" notes
+# (esphome/esphome#22977). Flashing steps are in the README too.
+
+substitutions:
+  # Pick the final name before the first flash: it becomes the hostname and the
+  # Home Assistant device, and entity unique ids derive from it.
+  name: irrigation-controller
+  friendly_name: Irrigation controller
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+bk72xx:
+  board: cb3s
+
+# UART1 (TX1/RX1, CON1) belongs to the MCU, so logs go out on UART2 (TX2, CON2).
+logger:
+  level: DEBUG
+  hardware_uart: UART2
+
+api:
+  # The MCU keeps its own schedule, so an HA outage needs no reboot.
+  reboot_timeout: 2h
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Mains powered. Kept on while chasing a dropout; not proven to matter.
+  power_save_mode: none
+  ap:
+    ssid: ${name}
+    password: !secret ap_password
+    ap_timeout: 2min
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+uart:
+  id: mcu_uart
+  tx_pin: TX1
+  rx_pin: RX1
+  # From the stock firmware's storage (baud_cfg = 9600).
+  baud_rate: 9600
+
+# time_id lets the MCU set its HT1381 clock from HA when it asks for the time.
+tuya:
+  uart_id: mcu_uart
+  time_id: ha_time
+
+packages:
+  diagnostics:
+    url: https://github.com/alexisml/smart-home-recipes
+    ref: main
+    files: [esphome/common/diagnostics/diagnostics.yaml]
+    refresh: 1d

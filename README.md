@@ -48,7 +48,7 @@ Hardware notes for devices that don't have a package yet.
 
 | Device | What's there |
 |---|---|
-| [`gadnic-riegaut6`](esphome/devices/gadnic-riegaut6/) | 8-zone 24 VAC Wi-Fi irrigation controller (Tuya). Board photos, parts (CB3S + separate MCU, triac outputs), the stock manual, and a plan for ESPHome via TuyaMCU. **Not flashed yet.** |
+| [`gadnic-riegaut6`](esphome/devices/gadnic-riegaut6/) | 8-zone 24 VAC Wi-Fi irrigation controller (Tuya, CB3S + separate MCU). Board photos and parts, how to flash the CB3S in place (MCU held in reset, patched ltchiptool), the stock firmware dump and what its decompile shows, and a TuyaMCU discovery config. **Zones not mapped yet.** |
 
 ## Conventions
 

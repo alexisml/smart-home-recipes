@@ -1,9 +1,13 @@
-# Gadnic RIEGAUT6: 8-zone Wi-Fi irrigation controller (teardown)
+# Gadnic RIEGAUT6: 8-zone Wi-Fi irrigation controller (teardown + ESPHome)
 
-**Status: teardown notes only. No ESPHome package yet, and nothing has been
-flashed.** This page records what is inside the unit so the next step can be
-planned. Anything marked *unconfirmed* is read off the photos and not yet
-checked with a meter or a datasheet.
+**Status: ESPHome runs on the Wi-Fi module and talks to the MCU. Zones are not
+mapped yet, so there is no package, only a [discovery config](discovery.yaml).**
+
+This page records what is inside the unit, the stock firmware (dumped, and
+the app decompiled), and how the CB3S was flashed **without desoldering it**.
+Anything marked *unconfirmed* hasn't been checked with a meter, a datasheet or
+on the running device.
+
 
 ## The product
 
@@ -44,13 +48,13 @@ the cloud. **Only one zone runs at a time.**
 
 ## Inside
 
-![Board](board.jpg)
+![Board](images/board.jpg)
 
 PCB silkscreen: **`SH_07X_DS_1348C50_V1`**.
 
 | Ref | Part | Notes |
 |---|---|---|
-| U15 | **Tuya CB3S** Wi-Fi module (Beken **BK7231N**) | ![CB3S module](wifi-module.jpg) |
+| U15 | **Tuya CB3S** Wi-Fi module (Beken **BK7231N**) | ![CB3S module](images/wifi-module.jpg) |
 | U14 | **Nations N32G452CCL7** MCU (Arm Cortex-M4F), LQFP-48 | A separate microcontroller next to the Wi-Fi module. Marking: `N32G452 / CCL7 / TBD48002` (the last line looks like a lot code). |
 | U13 + X1 + BT1 | **Holtek HT1381** (marked `HT1381 / Y6T07HG1`), 32.768 kHz-style crystal, **CR1220** coin cell | A **battery-backed real-time clock** (serial timekeeper, DS1302-style), so the MCU can keep time and schedules without Wi-Fi. |
 | U5–U12 | **8 × ST T405Q-600** triacs | One per zone, 4 A / 600 V. Plenty of margin for a 0.3 A valve. |
@@ -77,10 +81,10 @@ Near the coin cell there is a printed batch label: `SA-24`, a code, and `243`
 
 | | |
 |---|---|
-| ![Back of the board](back.jpg) Back: J5 UART (left, between the terminal blocks) and J2 SWD (right, under the front's V K O G) | ![Terminal block](terminals.jpg) Terminals: COM, COM, Z1–Z8, ACIN, ACIN |
-| ![J5 UART header](back-j5-uart.jpg) J5: GND, TX, RX, VCC | ![J2 SWD header](back-j2-swd.jpg) J2: GND, SWDK, SWCLK, VCC |
-| ![CB3S and CON1/CON2](cb3s-headers.jpg) CB3S with CON1/CON2 next to it | ![MCU, RTC and battery](mcu-rtc-battery.jpg) N32G452, HT1381 and CR1220 |
-| ![Power supply](power-supply.jpg) Input protection, rectifier and XL7046 buck | ![Triacs and buttons](triacs-buttons.jpg) T405Q-600 triacs U8–U12 and buttons S2/S3 |
+| ![Back of the board](images/back.jpg) Back: J5 UART (left, between the terminal blocks) and J2 SWD (right, under the front's V K O G) | ![Terminal block](images/terminals.jpg) Terminals: COM, COM, Z1–Z8, ACIN, ACIN |
+| ![J5 UART header](images/back-j5-uart.jpg) J5: GND, TX, RX, VCC | ![J2 SWD header](images/back-j2-swd.jpg) J2: GND, SWDK, SWCLK, VCC |
+| ![CB3S and CON1/CON2](images/cb3s-headers.jpg) CB3S with CON1/CON2 next to it | ![MCU, RTC and battery](images/mcu-rtc-battery.jpg) N32G452, HT1381 and CR1220 |
+| ![Power supply](images/power-supply.jpg) Input protection, rectifier and XL7046 buck | ![Triacs and buttons](images/triacs-buttons.jpg) T405Q-600 triacs U8–U12 and buttons S2/S3 |
 
 ## What this means for ESPHome
 
@@ -100,53 +104,220 @@ pair, and reports:
 
 - **Zones are TuyaMCU dpIDs 101, 102, 103, 104** on the 4-channel unit, found
   with [TuyaMCU Analyzer](https://github.com/openshwprojects/TuyaMCUAnalyzer).
-  The 8-zone unit likely continues to 108. *Unconfirmed.*
+  This 8-zone unit reports 101–106 and 109–111 instead (see below).
 - The author **had to desolder the CB3S** and power it from an external 3.3 V
   to flash it, because the MCU disturbed the UART. They resoldered it
   afterwards.
 - They ran OpenBeken with the TuyaMCU driver, and added a 30-minute auto-off per
   zone in case Wi-Fi or MQTT drops.
 
-The plan for ESPHome is:
 
-1. Optionally back up the CB3S flash, with
-   [ltchiptool](https://github.com/libretiny-eu/ltchiptool) over UART. ESPHome
-   doesn't need anything from it: the MCU reports its datapoints at boot.
-2. Flash ESPHome on the CB3S (`bk72xx`, board `cb3s`) with the
-   [`tuya:` component](https://esphome.io/components/tuya.html). On boot,
-   ESPHome logs every datapoint the MCU reports. Map those to valve switches.
-3. Keep the MCU as it is: buttons, LEDs and probably its offline schedule keep
-   working.
+## Flashing ESPHome without desoldering
 
-Things to sort out before flashing:
+This worked on this unit, but **it is fiddly: expect several failed attempts.**
+The hard part is holding the MCU in reset by hand (pin 7 below) for the whole
+write. Read the whole section first.
 
-- **UART sharing.** The CB3S's flashing UART is wired to the MCU. On the
-  Elektroda unit this blocked flashing, and desoldering the module was what
-  worked. Holding the MCU in reset or lifting its TX line may avoid that.
-  *Untested here.*
-- **Which header to use: CON1** (GND, TX1, RX1). Connect the USB adapter's RX
-  to TX1 and its TX to RX1, without soldering on the module
-  ([CB3S pinout](https://docs.libretiny.eu/boards/cb3s/)). CEN is not broken
-  out: briefly short the CB3S's top-left pin (pin 1) to GND, or power-cycle the
-  board, to enter download mode. CON2 carries TX2, so ESPHome's logs can go
-  there (`logger: hardware_uart: UART2`) while UART1 talks to the MCU.
-- **J2 (SWD)** reaches the MCU, not the CB3S. It isn't needed for ESPHome, and
-  the MCU's firmware stays as it is.
-- **Power.** Run the board from its own 24 VAC adapter while flashing. Don't also
-  feed 3.3 V from the USB adapter.
-- If the CB3S can't be flashed, a small ESP32-C3 board wired to its pads (3V3,
-  GND, TX, RX) could replace it, with ESPHome's `tuya:` component doing the
-  same job. Check first that the board's 3.3 V regulator can supply an ESP32's
-  Wi-Fi peaks.
+### The two problems
+
+1. **The MCU shares the CB3S's flashing UART.** The N32G452's TX drives the
+   CB3S's RX1. While the MCU runs, it talks over the bootloader and nothing
+   links. Holding the MCU in **reset** (its NRST pin to GND) silences it.
+2. **This CB3S's bootloader (`BK7231N_1_0_1`, "Unknown bootloader CRC
+   0xB7BFA0CE") misbehaves**, as in
+   [ltchiptool #29](https://github.com/libretiny-eu/ltchiptool/issues/29):
+   - With P24 floating at reset, it reads the flash ID as `00 00 00`.
+     ltchiptool then thinks the flash is 1 byte and refuses to read or write.
+     **Pulling P24 low at reset** gives the real ID, `EB 60 15` (2 MiB).
+   - The normal 4 KiB write packet makes it go silent. Small packets work.
+
+### Where the pins are
+
+![CEN, P24 and CON1 GND](images/flash-cen-p24.jpg)
+
+![N32G452 pin 7 (NRST) and pin 9 (VDDA)](images/flash-mcu-nrst.jpg)
+
+| Signal | Where | Use |
+|---|---|---|
+| GND, TX1, RX1 | **CON1** (square pad = GND) | Adapter GND / RX / TX. Adapter RX goes to TX1, adapter TX to RX1. |
+| CEN | CB3S **pin 1** (top-left) | GND jumper: holds the CB3S off; pull it to boot into download mode |
+| P24 | CB3S **pin 6** (left side) | GND jumper, parked for the whole run (flash ID fix) |
+| NRST | N32G452 **pin 7** (LQFP-48, count down the left side from the dot corner) | Hold to GND for the whole run (silences the MCU) |
+| VDDA | N32G452 **pin 9** | **3.3 V. Never short it.** Pins 6 (OSC_OUT) and 8 (VSSA, ground) are harmless if bridged. |
+
+The N32G452 follows the STM32F103 LQFP-48 pinout (5/6 OSC, 7 NRST, 8 VSSA,
+9 VDDA). The crystal sits next to that side, which matches.
+
+### Steps
+
+1. Power the board from its own 24 VAC. Don't feed 3.3 V from the adapter:
+   the adapter alone can't power both chips, and back-powering through TX/RX
+   gave a "1 B flash" link with garbage. Unplug the adapter before applying
+   24 VAC, then plug it back in.
+2. Park GND jumpers on **P24** and **CEN**.
+3. Start the tool (see below) with a long timeout (`-t 300`).
+4. Hold **pin 7 to GND** and keep holding it.
+5. Pull **only the CEN jumper**. The CB3S boots into download mode and links.
+6. Keep holding pin 7 until it finishes. A full write takes 2–5 minutes.
+
+**Pin 7 is the hard part.** It is a 0.5 mm-pitch LQFP lead, and a hand-held
+wire or probe slips. When the MCU wakes even briefly, its 9600-baud traffic
+lands in the middle of the 115200-baud write. The bootloader then answers with
+an error (`BkFlashWriteResp(status=5, …)`) and goes silent:
+
+```
+D: Erasing and writing at 0x12000 (0.68%)
+D:  - Erase succeeded @ 0x12000
+W: chunk write died @ 0x12F80 (chunk 62 of 64)
+W: Writing 4k (64 B chunks) failure @ 0x12000 (No response received), retrying (attempt 0)
+W: Erasing failure @ 0x12000 (No response received), retrying (attempt 0)
+E: ValueError: No response received
+```
+
+Reads (the stock dump) survived this much better than writes. A read sends
+short commands and gets the data back on TX1; a write streams everything over
+RX1, the line the MCU disturbs. Here, about one write in four got through.
+One session took about a dozen tries, and every try needs re-parking CEN.
+Brace your hand, use a sharp probe on the lead itself, or better, clamp it.
+An SWD probe on J2 that halts the MCU would avoid this entirely. *Not tried.*
+
+### The patched ltchiptool
+
+[`tools/ltchiptool-2m.py`](tools/ltchiptool-2m.py) wraps
+[ltchiptool](https://github.com/libretiny-eu/ltchiptool) 4.15.0 and patches
+bk7231tools at runtime:
+
+- **Forces 2 MiB** when the flash ID reads `00 00 00`, and reuses a good ID
+  read earlier in the session.
+- **Writes 64-byte packets, 15 ms apart**, and CRC-checks each 4 KiB sector.
+  (128 B also worked here, and 256 B misreports as "0 bytes written" because the
+  reply's length field is one byte.)
+- **Resumes**: before writing a sector, it compares the chip's CRC for it and
+  skips it when it already matches. When a run dies, run the same command again
+  and it continues where the last one stopped. This is what finally got the
+  last write through.
+
+Run it with the Python that has ltchiptool installed:
+
+```bash
+# back up the stock firmware first (about 4 minutes)
+python ltchiptool-2m.py flash read bk7231n stock-dump.bin -d /dev/ttyUSB0 -s 0 -l 0x200000 -t 300
+# write ESPHome (the UF2 from ESPHome's "Manual download")
+python ltchiptool-2m.py -v flash write firmware.uf2 -d /dev/ttyUSB0 -t 300
+```
+
+Settings: `LT_CHUNK` (packet size, 0 = stock 4 KiB), `LT_CHUNK_DELAY_MS`,
+`LT_SKIP_SAME=0` to disable resuming.
+
+### After flashing
+
+- Remove all jumpers and the adapter, then power-cycle.
+- **The adapter's RX on CON1 at power-up stops the CB3S booting.** For logs,
+  use **CON2** (square = GND, other hole = TX2) at 115200. It's fine there
+  even at power-up.
+- Once ESPHome runs, update it over Wi-Fi. Serial is only needed again if a
+  build won't boot.
+
+## Running ESPHome
+
+Use [`discovery.yaml`](discovery.yaml): `bk72xx` / `cb3s`, the `tuya:`
+component on UART1 at **9600**, and logs on UART2.
+
+At boot the MCU answers the heartbeat, reports
+`{"p":"krvsermlavj3lypv","v":"1.0.10","m":0}`, and sends these datapoints:
+
+| dpID | Type | At boot | Guess |
+|---|---|---|---|
+| 1 | switch | off | *unmapped* (master / run all?) |
+| 101–106 | switch | off | *unmapped*, probably zones |
+| 107 | raw | `FF` | *unmapped*, maybe a bitmask |
+| 108 | enum | 0 | *unmapped*, maybe a mode |
+| 109, 110, 111 | switch | off | *unmapped* |
+
+That's 10 switches for 8 zones, and 101–106 then 109–111 isn't contiguous.
+Map them by toggling one at a time and watching the zone LEDs. The Elektroda
+4-zone unit used 101–104. **Add a maximum runtime per zone**: a triac that
+fails short keeps the valve open.
+
+`[E][tuya] Invalid command (0x20) received` after Wi-Fi connects is harmless.
+It is the MCU asking for weather data (see below).
+
+### Wi-Fi: build with ESPHome 2026.10.2
+
+On ESPHome **2026.11.0** (LibreTiny 1.14.0, Beken BDK 3.0.78) this unit
+associated, got an IP, and logged "Connected". Then it stopped answering ping
+and the API, with no reboot and no Wi-Fi error in its log. `power_save_mode:
+none` didn't help. That matches the open
+[esphome#22977](https://github.com/esphome/esphome/issues/22977) (BK7231N
+unreachable on 2026.11.0, fine on 2026.10.2).
+
+Built with **ESPHome 2026.10.2** (LibreTiny 1.13.0, BDK 3.0.33), it stays
+reachable. One drop on 2026.10.2 happened while it was associated to a far
+access point at -78 dBm; on the near one (-50 dBm) a 10-minute check lost 2 of
+295 pings. *Longer-term stability not confirmed yet.* If your ESPHome
+dashboard is newer, build this device in a separate `pip install
+esphome==2026.10.2` environment until the issue is fixed, and don't let the
+dashboard update it.
+
+## The stock firmware
+
+Dumped before ESPHome went on (unit never paired, so no Wi-Fi credentials in
+it). Two reads gave the same SHA-256. Files in [`stock-firmware/`](stock-firmware/):
+
+| File | What |
+|---|---|
+| `cb3s-stock-dump-2mib.bin` | Full 2 MiB flash read, SHA-256 `c7069e29…ad4b872`. Write it back with ltchiptool to return to stock. |
+| `cb3s-stock-app-decrypted.bin` | The app partition, decrypted with `bk7231tools dissect_dump -e`. Loads at 0x10000. |
+| `cb3s-stock-storage.json` | Tuya key-value storage. Includes this unit's Tuya uuid/authkey (unusable once it runs ESPHome). |
+
+From the storage: product key `krvsermlavj3lypv`, module firmware 2.1.17, MCU
+firmware 1.0.10, **`baud_cfg.baud = 9600`**, country code US.
+
+### What the decompile shows
+
+The app is **Tuya's generic "MCU module" firmware**: the serial protocol, cloud
+connection, OTA and BLE provisioning. **It contains no irrigation logic.** It
+never touches the HT1381 clock, the triacs, the buttons or the LEDs; the
+N32G452 owns all of that. ESPHome's `tuya:` component takes over the same
+role, so there is nothing else on the CB3S to replicate.
+
+- The **datapoint list isn't stored on the board.** The module learns the
+  schema from the Tuya cloud on pairing, so dpIDs can only be mapped by testing.
+- **TuyaMCU command table** at 0xFEA94, 16-byte entries `{cmd, handler, …}`.
+  MCU commands handled: 00 heartbeat, 01 product info, 02 working mode, 03, 04
+  reset Wi-Fi, 05 reset mode, 06, 07 DP report, 08, 0A/0B/0C (MCU OTA, GMT
+  time), 0E Wi-Fi test, 0F, 1C local time, 22 DP report sync, 23, 24 RSSI, 25
+  heartbeat off, 2A, 2B network status, 2C, 2D MAC, 34/35 extended services,
+  37 file.
+- **0x20 is the weather service**, registered separately together with 0x21.
+  Its handler references `expand_service_pull_weather_data` and
+  `pub_service_open`.
+  - The MCU sends a list of length-prefixed weather field names.
+  - The module asks the cloud for them and **always replies 0x20 with two
+    bytes**: `01 00` on success, `00 <err>` on failure.
+  - The weather data then goes to the MCU later with **0x21**.
+  - That is the app's "Smart Weather" rain skip. ESPHome doesn't implement it,
+    so the MCU never gets an answer. Replying `00 02` would tell it weather is
+    unavailable. *Not tried.*
+- Disassembled with the GNU Arm toolchain:
+  `arm-none-eabi-objdump -D -b binary -marm -Mforce-thumb --adjust-vma=0x10000`.
+  Addresses above are in that load map.
 
 ## Credits
 
 - nkrt on Elektroda: the
   [CB3S + N32G452 irrigation controller write-up](https://www.elektroda.com/rtvforum/topic3991977.html)
   with dpIDs and flashing notes
-
+- J3r3Xy and markrudling in
+  [ltchiptool #29](https://github.com/libretiny-eu/ltchiptool/issues/29): pull
+  P24 low at reset to get a real flash ID from this bootloader
+- plplaaa2 and bdraco in
+  [esphome#22977](https://github.com/esphome/esphome/issues/22977): the
+  2026.11.0 BK72xx Wi-Fi regression and the 2026.10.2 workaround
 - [gnacho/esphome-tuya-8zone-valve](https://github.com/gnacho/esphome-tuya-8zone-valve):
   the TY-W-8L board this one turned out *not* to be, and a useful reference for
   flashing BK7231N irrigation controllers
-- [LibreTiny](https://github.com/libretiny-eu/libretiny) and
-  [ltchiptool](https://github.com/libretiny-eu/ltchiptool): ESPHome on Beken chips
+- [LibreTiny](https://github.com/libretiny-eu/libretiny),
+  [ltchiptool](https://github.com/libretiny-eu/ltchiptool) and
+  [bk7231tools](https://github.com/tuya-cloudcutter/bk7231tools): ESPHome on
+  Beken chips, flashing, and dump dissection
