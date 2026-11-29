@@ -2,8 +2,9 @@
 # Diagnostics
 #
 # Entities that answer "is this device healthy, and did it reboot?" from
-# Home Assistant's history, for any ESP8266/ESP32 device. All of them are
-# diagnostic entities, so they stay off default dashboards.
+# Home Assistant's history, plus a restart button, for any ESPHome device
+# (ESP8266, ESP32, BK72xx). The sensors are diagnostic entities and the
+# button a config entity, so they stay off default dashboards.
 #
 # Requires a `time:` platform in your config (for "Last boot"). See README.md.
 # --------------------------------------------------------------------------
@@ -15,6 +16,7 @@ substitutions:
   diag_wifi_signal_name: WiFi signal
   diag_wifi_signal_percent_name: WiFi signal percent
   diag_status_name: Status
+  diag_restart_name: Restart
 
 # Needed by the reset reason text sensor. `debug:` requires `logger:`; an
 # empty one here merges with your own logger settings.
@@ -71,3 +73,11 @@ binary_sensor:
   - platform: status
     id: diag_status
     name: ${diag_status_name}
+    entity_category: diagnostic
+
+button:
+  # Reboot the device from Home Assistant or the web page.
+  - platform: restart
+    id: diag_restart
+    name: ${diag_restart_name}
+    entity_category: config

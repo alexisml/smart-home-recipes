@@ -1,7 +1,8 @@
 # Diagnostics
 
 An ESPHome package that adds the entities you wish you'd had the day a
-device started misbehaving. Works on any ESP8266 or ESP32.
+device started misbehaving, plus a restart button. Works on any ESP8266 or
+ESP32, and on BK72xx (LibreTiny).
 
 | Entity | What it tells you |
 |---|---|
@@ -10,8 +11,11 @@ device started misbehaving. Works on any ESP8266 or ESP32.
 | **ESPHome version** | Version and build time. HA's device page shows this too, but only an entity keeps history, so you can see when each firmware went on. |
 | **WiFi signal** / **WiFi signal percent** | RSSI in dBm, and the same as 0–100 % for dashboards. |
 | **Status** | Whether the device is connected to Home Assistant. |
+| **Restart** (button) | Reboots the device from Home Assistant or the web page. |
 
-All are diagnostic entities, so they stay off auto-generated dashboards.
+The sensors are diagnostic entities and the button a config entity, so they
+stay off auto-generated dashboards. If your config already has its own
+`platform: restart` button, remove it or you get two.
 There are no feature flags: if you don't want one, disable it in Home
 Assistant.
 
@@ -43,6 +47,7 @@ validation stops with "This option requires component time".
 | `diag_wifi_signal_name` | `WiFi signal` |
 | `diag_wifi_signal_percent_name` | `WiFi signal percent` |
 | `diag_status_name` | `Status` |
+| `diag_restart_name` | `Restart` |
 
 Changing a name later creates a new entity in Home Assistant: its unique id
 is built from the name.
