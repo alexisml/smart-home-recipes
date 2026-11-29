@@ -1,0 +1,146 @@
+# --------------------------------------------------------------------------
+# Gadnic RIEGAUT6 / SH-07X 8-zone irrigation controller: core package
+#
+# ESPHome on the CB3S Wi-Fi module. The Nations N32G452 MCU keeps running
+# the triacs, buttons, LEDs, buzzer and its HT1381 clock; this talks to it
+# over TuyaMCU.
+#
+# What you get:
+#   - 8 zones, each its own sub-device in Home Assistant ("Zone N") with a
+#     "Valve" switch. Zone mapping tested with a meter on the terminals.
+#   - "Zone max runtime": every zone switches itself off after this long,
+#     however it was started (HA, the web page, the front buttons, the MCU).
+#   - All zones off whenever this module boots.
+#   - "One zone at a time": turning a zone on turns the others off.
+#   - "Watering": ON while any valve is on.
+#
+# For history, a schedule and alerts, use extended.yaml instead (it loads
+# this file itself).
+#
+# Your own config provides wifi, api, ota and a `time:` with an id (the
+# resilience package's resilience_time by default). See example.yaml and
+# README.md.
+# --------------------------------------------------------------------------
+
+substitutions:
+  # ---- Defaults -----------------------------------------------------------
+  # Starting value of "Zone max runtime" (minutes, 1-240). Changeable later
+  # from Home Assistant or the web page; the changed value survives reboots.
+  gadnic_zone_max_runtime_minutes: "60"
+  # The `time:` that answers the MCU's clock request (sets its HT1381 clock).
+  gadnic_time_id: resilience_time
+
+  # ---- Entity names -------------------------------------------------------
+  # Zone sub-devices are "<gadnic_zone_name> N" (Zone 1 ... Zone 8).
+  gadnic_zone_name: Zone
+  gadnic_valve_name: Valve
+  gadnic_zone_max_runtime_name: Zone max runtime
+  gadnic_one_zone_name: One zone at a time
+  gadnic_watering_name: Watering
+
+esphome:
+  # Without this the CB3S associates and gets its DHCP lease, then stops
+  # answering ping/ARP after 1-25 minutes while it keeps running: LibreTiny's
+  # lwipopts.h sets the obsolete DHCP_DOES_ARP_CHECK, so lwIP 2.2 keeps address
+  # conflict detection on (libretiny-eu/libretiny#316). Needs a clean build.
+  platformio_options:
+    build_flags:
+      - -DLWIP_DHCP_DOES_ACD_CHECK=0
+
+bk72xx:
+  board: cb3s
+
+# UART1 (TX1/RX1, CON1) belongs to the MCU, so logs go out on UART2 (TX2, CON2).
+logger:
+  hardware_uart: UART2
+
+uart:
+  id: mcu_uart
+  tx_pin: TX1
+  rx_pin: RX1
+  # From the stock firmware's storage (baud_cfg = 9600).
+  baud_rate: 9600
+
+tuya:
+  uart_id: mcu_uart
+  time_id: ${gadnic_time_id}
+
+# Zones 1-6 are dp101-106, zones 7 and 8 are dp110 and dp111. dp1 and dp109
+# switch ALL zones on at once and are left out on purpose (see the README).
+packages:
+  zone_1: !include { file: zone.yaml, vars: { n: 1, dp: 101 } }
+  zone_2: !include { file: zone.yaml, vars: { n: 2, dp: 102 } }
+  zone_3: !include { file: zone.yaml, vars: { n: 3, dp: 103 } }
+  zone_4: !include { file: zone.yaml, vars: { n: 4, dp: 104 } }
+  zone_5: !include { file: zone.yaml, vars: { n: 5, dp: 105 } }
+  zone_6: !include { file: zone.yaml, vars: { n: 6, dp: 106 } }
+  zone_7: !include { file: zone.yaml, vars: { n: 7, dp: 110 } }
+  zone_8: !include { file: zone.yaml, vars: { n: 8, dp: 111 } }
+
+switch:
+  # The MCU lets all 8 zones run together (the panel's "run all"), which may
+  # be more than the 2 A adapter gives. With this on, the panel's run-all ends
+  # with only the last zone running. On by default; kept across reboots.
+  - platform: template
+    id: one_zone_at_a_time
+    name: ${gadnic_one_zone_name}
+    icon: mdi:numeric-1-circle-outline
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+
+# The zone safety limit. A change applies to zones started after it.
+number:
+  - platform: template
+    id: zone_max_runtime
+    name: ${gadnic_zone_max_runtime_name}
+    icon: mdi:timer-cog-outline
+    unit_of_measurement: min
+    min_value: 1
+    max_value: 240
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${gadnic_zone_max_runtime_minutes}
+    entity_category: config
+
+script:
+  # Every zone off except `keep` (0 = all off). Used by the one-zone lock.
+  - id: zones_off_except
+    parameters:
+      keep: int
+    then:
+      - lambda: |-
+          int n = 1;
+          for (auto *z : {id(zone_1), id(zone_2), id(zone_3), id(zone_4),
+                          id(zone_5), id(zone_6), id(zone_7), id(zone_8)}) {
+            if (n != keep && z->state) z->turn_off();
+            n++;
+          }
+
+binary_sensor:
+  - platform: template
+    id: watering
+    name: ${gadnic_watering_name}
+    device_class: running
+    icon: mdi:sprinkler-variant
+    lambda: |-
+      return id(zone_1).state || id(zone_2).state || id(zone_3).state || id(zone_4).state ||
+             id(zone_5).state || id(zone_6).state || id(zone_7).state || id(zone_8).state;
+
+# Unknown datapoints, read-only. dp107 (raw, FF) probably holds the stock app's
+# timers; dp108 (enum, 0) accepted any value with no visible effect.
+sensor:
+  - platform: tuya
+    id: dp108_enum
+    name: DP108 (enum)
+    sensor_datapoint: 108
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: tuya
+    id: dp107_raw
+    name: DP107 (raw)
+    sensor_datapoint: 107
+    entity_category: diagnostic

@@ -1,0 +1,100 @@
+# One zone of the extended package. extended.yaml includes it 8 times:
+#   zone_1: !include { file: extended-zone.yaml, vars: { n: 1 } }
+# Adds per-zone history and the zone's schedule minutes on top of zone.yaml.
+
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        # Publish the history restored from flash (sensors only update on events).
+        - lambda: |-
+            id(zone_${n}_last_watering).update();
+            id(zone_${n}_last_duration).update();
+
+# Appended to the core zone's switch.
+switch:
+  - id: !extend zone_${n}
+    on_turn_on:
+      - lambda: |-
+          id(zone_${n}_t0) = millis();
+          auto t = id(${gadnic_time_id}).now();
+          if (t.is_valid()) {
+            id(zone_${n}_last_start) = t.timestamp;
+            id(zone_${n}_last_watering).publish_state(t.timestamp);
+            id(last_watering).update();
+          }
+    on_turn_off:
+      - lambda: |-
+          if (id(zone_${n}_t0) == 0) return;
+          uint32_t m = (millis() - id(zone_${n}_t0) + 30000) / 60000;
+          id(zone_${n}_t0) = 0;
+          id(zone_${n}_last_minutes) = m;
+          id(zone_${n}_last_duration).publish_state(m);
+
+# Appended to the core zone's time limit: remember which zone it cut, and when.
+script:
+  - id: !extend zone_${n}_limit
+    then:
+      - lambda: |-
+          id(limit_cut_zone) = ${n};
+          auto t = id(${gadnic_time_id}).now();
+          id(limit_cut_time) = t.is_valid() ? t.timestamp : 0;
+          id(last_limit_cut).update();
+
+# History. Saved to flash only when it changes (at most once a minute), so a
+# few writes a day. A run cut by a power loss isn't recorded.
+globals:
+  - id: zone_${n}_t0
+    type: uint32_t
+    initial_value: "0"
+  - id: zone_${n}_last_start
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
+  - id: zone_${n}_last_minutes
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
+
+# This zone's minutes per schedule run, split evenly over the passes.
+# 0 = the schedule skips this zone.
+number:
+  - platform: template
+    id: zone_${n}_schedule
+    device_id: zone_${n}_device
+    name: ${gadnic_zone_schedule_name}
+    icon: mdi:sprinkler-variant
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 240
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${gadnic_zone_schedule_minutes}
+    entity_category: config
+    on_value:
+      - script.execute: schedule_check
+
+# Timestamps go through a float, so they round to ~2 min.
+sensor:
+  - platform: template
+    id: zone_${n}_last_watering
+    device_id: zone_${n}_device
+    name: ${gadnic_last_watering_name}
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: never
+    lambda: |-
+      return id(zone_${n}_last_start) ? (float) id(zone_${n}_last_start) : NAN;
+  - platform: template
+    id: zone_${n}_last_duration
+    device_id: zone_${n}_device
+    name: ${gadnic_last_duration_name}
+    unit_of_measurement: min
+    accuracy_decimals: 0
+    icon: mdi:timer-outline
+    entity_category: diagnostic
+    update_interval: never
+    lambda: |-
+      return id(zone_${n}_last_start) ? (float) id(zone_${n}_last_minutes) : NAN;

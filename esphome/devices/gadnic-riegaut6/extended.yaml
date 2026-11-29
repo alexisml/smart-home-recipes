@@ -1,0 +1,360 @@
+# --------------------------------------------------------------------------
+# Gadnic RIEGAUT6 / SH-07X 8-zone irrigation controller: extended package
+#
+# Everything in the core package (gadnic-riegaut6.yaml, loaded from here),
+# plus:
+#   - History, kept across reboots: per zone "Last watering" and "Last
+#     duration"; for the controller "Last watering" (any zone) and "Last limit
+#     cut" (which zone the max runtime stopped, and when).
+#   - A lean on-device schedule (EXPERIMENTAL, off by default): every N days
+#     at a set time, each zone for its minutes, in 1-5 passes, with a pause
+#     between zones. Either the normal schedule or only a backup that runs
+#     when Home Assistant has been gone for a while.
+#   - An alert when a zone's minutes per pass are longer than the max runtime
+#     (that pass would be cut): an ERROR in the log, a "problem" sensor, and a
+#     Home Assistant notification that clears itself once fixed.
+#
+# Needs the resilience package (common/resilience): the schedule uses its
+# clock and its "HA down for N minutes" counter. The HA notification needs
+# "Allow the device to perform Home Assistant actions" turned on in the
+# device's ESPHome integration options; without it the sensor still works.
+#
+# See example-extended.yaml and README.md.
+# --------------------------------------------------------------------------
+
+substitutions:
+  # ---- Defaults -----------------------------------------------------------
+  # Starting value of each zone's schedule minutes (0 = skip the zone).
+  gadnic_zone_schedule_minutes: "30"
+
+  # ---- Entity names -------------------------------------------------------
+  # Per zone (on each "Zone N" sub-device).
+  gadnic_zone_schedule_name: Schedule
+  gadnic_last_watering_name: Last watering        # also the controller-wide one
+  gadnic_last_duration_name: Last duration
+  # Controller.
+  gadnic_last_limit_cut_name: Last limit cut
+  gadnic_schedule_enabled_name: Schedule enabled
+  gadnic_schedule_backup_only_name: Schedule only if HA is away
+  gadnic_schedule_every_days_name: Schedule every (days)
+  gadnic_schedule_start_name: Schedule start
+  gadnic_schedule_ha_away_hours_name: Schedule HA away (h)
+  gadnic_schedule_passes_name: Schedule passes
+  gadnic_schedule_pause_name: Schedule pause between zones
+  gadnic_schedule_running_name: Schedule running
+  gadnic_schedule_over_limit_name: Schedule over limit
+
+  # ---- Texts --------------------------------------------------------------
+  # "Last limit cut" when nothing was cut yet.
+  gadnic_text_none: none
+  # Over-limit notification. The line is printf: zone, minutes per pass, limit.
+  gadnic_alert_title: the schedule is over the zone limit
+  gadnic_alert_line: "Zone %d: %.0f min per pass, the limit is %.0f min."
+  gadnic_alert_footer: That pass will be cut at the limit. Lower the minutes, add passes or raise the zone max runtime.
+
+packages:
+  core: !include gadnic-riegaut6.yaml
+  zone_1: !include { file: extended-zone.yaml, vars: { n: 1 } }
+  zone_2: !include { file: extended-zone.yaml, vars: { n: 2 } }
+  zone_3: !include { file: extended-zone.yaml, vars: { n: 3 } }
+  zone_4: !include { file: extended-zone.yaml, vars: { n: 4 } }
+  zone_5: !include { file: extended-zone.yaml, vars: { n: 5 } }
+  zone_6: !include { file: extended-zone.yaml, vars: { n: 6 } }
+  zone_7: !include { file: extended-zone.yaml, vars: { n: 7 } }
+  zone_8: !include { file: extended-zone.yaml, vars: { n: 8 } }
+
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: |-
+            id(last_limit_cut).update();
+            id(last_watering).update();
+        - script.execute: schedule_check
+
+# Re-check the schedule when HA connects, so its notification reaches HA (at
+# boot HA isn't connected yet).
+api:
+  on_client_connected:
+    - script.execute: schedule_check
+
+switch:
+  # Start/stop + status in one entity. ON while a run is going (scheduled or
+  # started here). Turning it on starts a run right away, ignoring the start
+  # time, "every" and the HA-away condition. Turning it off stops the run and
+  # closes all zones. Not restored: a reboot ends a run.
+  - platform: template
+    id: schedule_running
+    name: ${gadnic_schedule_running_name}
+    icon: mdi:sprinkler
+    lambda: return id(schedule_run).is_running();
+    turn_on_action:
+      - script.execute: schedule_run
+    turn_off_action:
+      - if:
+          condition:
+            script.is_running: schedule_run
+          then:
+            - script.stop: schedule_run
+            - script.execute:
+                id: zones_off_except
+                keep: 0
+  # Master on/off for the schedule. Off by default.
+  - platform: template
+    id: schedule_enabled
+    name: ${gadnic_schedule_enabled_name}
+    icon: mdi:calendar-clock
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  # On (default): a backup, it only runs when HA has been gone for "HA away"
+  # hours. Off: it runs on schedule regardless (the normal schedule).
+  - platform: template
+    id: schedule_backup_only
+    name: ${gadnic_schedule_backup_only_name}
+    icon: mdi:home-off-outline
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+
+number:
+  - id: !extend zone_max_runtime
+    on_value:
+      - script.execute: schedule_check
+  - platform: template
+    id: schedule_every_days
+    name: ${gadnic_schedule_every_days_name}
+    icon: mdi:calendar-refresh
+    unit_of_measurement: d
+    min_value: 1
+    max_value: 14
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 2
+    entity_category: config
+  - platform: template
+    id: schedule_ha_away_hours
+    name: ${gadnic_schedule_ha_away_hours_name}
+    icon: mdi:home-assistant
+    unit_of_measurement: h
+    min_value: 1
+    max_value: 168
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 24
+    entity_category: config
+  # The zone list runs this many times, each zone getting its minutes / passes
+  # per pass, so each zone soaks while the others run.
+  - platform: template
+    id: schedule_passes
+    name: ${gadnic_schedule_passes_name}
+    icon: mdi:repeat
+    min_value: 1
+    max_value: 5
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 1
+    entity_category: config
+    on_value:
+      - script.execute: schedule_check
+  - platform: template
+    id: schedule_pause
+    name: ${gadnic_schedule_pause_name}
+    icon: mdi:timer-pause-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 60
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    entity_category: config
+
+datetime:
+  - platform: template
+    id: schedule_start
+    name: ${gadnic_schedule_start_name}
+    type: time
+    optimistic: true
+    restore_value: true
+    initial_value: "06:00:00"
+    entity_category: config
+
+script:
+  # Checks the schedule against the max runtime whenever a zone's minutes, the
+  # passes or the limit change, at boot and when HA connects. The limit is a
+  # safety net against a zone running forever, not a cap to plan around, so a
+  # pass longer than it isn't split: it's flagged.
+  - id: schedule_check
+    mode: queued
+    then:
+      - lambda: |-
+          number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
+          float passes = id(schedule_passes).state;
+          float limit = id(zone_max_runtime).state;
+          id(schedule_alert) = "";
+          if (isnan(passes) || isnan(limit)) return;
+          bool bad = false;
+          char line[128];
+          for (int i = 0; i < 8; i++) {
+            float per_pass = m[i]->state / passes;
+            if (per_pass > limit) {
+              bad = true;
+              ESP_LOGE("schedule", "Zone %d: %.0f min per pass > max runtime %.0f min; that pass would be cut",
+                       i + 1, per_pass, limit);
+              snprintf(line, sizeof(line), "${gadnic_alert_line}\n", i + 1, per_pass, limit);
+              id(schedule_alert) += line;
+            }
+          }
+          // Publish even when unchanged the first time, or HA shows "unknown".
+          if (!id(schedule_over_limit).has_state() || id(schedule_over_limit).state != bad)
+            id(schedule_over_limit).publish_state(bad);
+      # Only while HA is connected (otherwise the call is lost; it runs again
+      # when HA connects).
+      - if:
+          condition:
+            api.connected:
+          then:
+            - if:
+                condition:
+                  lambda: return !id(schedule_alert).empty();
+                then:
+                  - homeassistant.action:
+                      action: persistent_notification.create
+                      data:
+                        notification_id: !lambda |-
+                          return App.get_name() + "_schedule_over_limit";
+                        title: !lambda |-
+                          return App.get_friendly_name() + ": ${gadnic_alert_title}";
+                        message: !lambda |-
+                          return id(schedule_alert) + "${gadnic_alert_footer}";
+                else:
+                  - homeassistant.action:
+                      action: persistent_notification.dismiss
+                      data:
+                        notification_id: !lambda |-
+                          return App.get_name() + "_schedule_over_limit";
+
+  # A run: zones 1..8 in order, each for its minutes / passes (0 = skip), with
+  # the pause after each zone that ran, the whole list "passes" times. Uses the
+  # normal zone switches, so the max runtime, the one-zone lock and the
+  # history all apply.
+  - id: schedule_run
+    mode: single
+    then:
+      - lambda: |-
+          ESP_LOGW("schedule", "Running zones, %d pass(es)", (int) id(schedule_passes).state);
+      # One flat loop of passes x 8 steps; zone index = iteration % 8 (a nested
+      # repeat redefines `iteration`).
+      - repeat:
+          count: !lambda "return (uint32_t) id(schedule_passes).state * 8;"
+          then:
+            - if:
+                condition:
+                  lambda: |-
+                    number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
+                    return m[iteration % 8]->state > 0;
+                then:
+                  - lambda: |-
+                      switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
+                      z[iteration % 8]->turn_on();
+                  - delay: !lambda |-
+                      number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
+                      return m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state;
+                  - lambda: |-
+                      switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
+                      z[iteration % 8]->turn_off();
+                  - delay: !lambda "return id(schedule_pause).state * 60 * 1000;"
+
+sensor:
+  # The newest zone start, any zone, whatever started it.
+  - platform: template
+    id: last_watering
+    name: ${gadnic_last_watering_name}
+    device_class: timestamp
+    icon: mdi:sprinkler-variant
+    update_interval: never
+    lambda: |-
+      uint32_t last = 0;
+      for (uint32_t t : {id(zone_1_last_start), id(zone_2_last_start), id(zone_3_last_start), id(zone_4_last_start), id(zone_5_last_start), id(zone_6_last_start), id(zone_7_last_start), id(zone_8_last_start)})
+        if (t > last) last = t;
+      return last ? (float) last : NAN;
+
+text_sensor:
+  # The last zone stopped by the max runtime, e.g. "Zone 3 29/11 07:30".
+  - platform: template
+    id: last_limit_cut
+    name: ${gadnic_last_limit_cut_name}
+    icon: mdi:timer-alert-outline
+    entity_category: diagnostic
+    update_interval: never
+    lambda: |-
+      if (id(limit_cut_zone) == 0) return {"${gadnic_text_none}"};
+      char buf[48];
+      if (id(limit_cut_time) == 0) {
+        snprintf(buf, sizeof(buf), "${gadnic_zone_name} %d", id(limit_cut_zone));
+      } else {
+        ESPTime t = ESPTime::from_epoch_local(id(limit_cut_time));
+        snprintf(buf, sizeof(buf), "${gadnic_zone_name} %d %02d/%02d %02d:%02d", id(limit_cut_zone),
+                 t.day_of_month, t.month, t.hour, t.minute);
+      }
+      return {buf};
+
+binary_sensor:
+  # ON when some zone's minutes per pass exceed the max runtime.
+  - platform: template
+    id: schedule_over_limit
+    name: ${gadnic_schedule_over_limit_name}
+    device_class: problem
+    entity_category: diagnostic
+
+globals:
+  # Text of the over-limit notification, empty when the schedule fits.
+  - id: schedule_alert
+    type: std::string
+    initial_value: '""'
+  - id: limit_cut_zone
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: limit_cut_time
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
+
+# Schedule check, once a minute (a few comparisons).
+interval:
+  - interval: 1min
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (!id(schedule_enabled).state) return false;
+              auto now = id(${gadnic_time_id}).now();
+              if (!now.is_valid()) return false;
+              // Start window: from the start time to 30 min after it (wraps past
+              // midnight), so a late tick or a reboot in that window still runs.
+              // No double run: once it runs, the zones' last start is fresh.
+              int now_min = now.hour * 60 + now.minute;
+              int start_min = id(schedule_start).hour * 60 + id(schedule_start).minute;
+              if ((now_min - start_min + 1440) % 1440 >= 30) return false;
+              if (id(schedule_run).is_running()) return false;
+              if (id(schedule_backup_only).state &&
+                  id(resilience_ha_down_minutes) < (int) id(schedule_ha_away_hours).state * 60) return false;
+              uint32_t last = 0;
+              for (uint32_t t : {id(zone_1_last_start), id(zone_2_last_start), id(zone_3_last_start), id(zone_4_last_start), id(zone_5_last_start), id(zone_6_last_start), id(zone_7_last_start), id(zone_8_last_start)})
+                if (t > last) last = t;
+              // Due if nothing ever ran, or the newest start (any zone, any
+              // source) is older than "every" days, minus an hour of slack so
+              // the same time qualifies again N days later.
+              uint32_t every = (uint32_t) id(schedule_every_days).state;
+              return last == 0 || now.timestamp - last >= every * 86400 - 3600;
+          then:
+            - script.execute: schedule_run

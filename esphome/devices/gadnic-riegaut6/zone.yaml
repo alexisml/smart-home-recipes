@@ -1,0 +1,52 @@
+# One zone of the core package. gadnic-riegaut6.yaml includes it 8 times:
+#   zone_1: !include { file: zone.yaml, vars: { n: 1, dp: 101 } }
+# n = zone number, dp = its TuyaMCU switch datapoint.
+
+esphome:
+  # Each zone is its own sub-device in Home Assistant, so its entities group
+  # together and the zone can get its own area.
+  devices:
+    - id: zone_${n}_device
+      name: ${gadnic_zone_name} ${n}
+  on_boot:
+    - priority: -100
+      then:
+        # All zones off whenever this module boots. After a power cut the MCU
+        # starts with everything off anyway, but after an OTA or a module crash
+        # it keeps a running zone on, and its time limit would restart from
+        # zero. The delay lets the MCU finish its handshake (~3-5 s).
+        - delay: 15s
+        - switch.turn_off: zone_${n}
+
+# on_turn_on also fires when the MCU reports the zone on (front buttons, its
+# own schedule), so the time limit covers those too. extended.yaml appends
+# its own actions to on_turn_on / on_turn_off.
+switch:
+  - platform: tuya
+    id: zone_${n}
+    device_id: zone_${n}_device
+    name: ${gadnic_valve_name}
+    switch_datapoint: ${dp}
+    icon: mdi:sprinkler-variant
+    on_turn_on:
+      - if:
+          condition:
+            switch.is_on: one_zone_at_a_time
+          then:
+            - script.execute:
+                id: zones_off_except
+                keep: ${n}
+      - script.execute: zone_${n}_limit
+    on_turn_off:
+      - script.stop: zone_${n}_limit
+
+script:
+  # Safety limit: off after "Zone max runtime", however the zone was started.
+  - id: zone_${n}_limit
+    mode: restart
+    then:
+      - delay: !lambda "return id(zone_max_runtime).state * 60 * 1000;"
+      - logger.log:
+          level: WARN
+          format: "Zone ${n}: max runtime reached, turning off"
+      - switch.turn_off: zone_${n}

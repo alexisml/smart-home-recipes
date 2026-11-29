@@ -3,19 +3,26 @@
 [README](README.md) · [Flashing](flashing.md) · [Firmware settings](firmware.md) · [Advanced notes](advanced.md)
 
 
-Use [`example.yaml`](example.yaml): `bk72xx` / `cb3s`, the `tuya:` component on
-UART1 at **9600**, logs on UART2, the [Wi-Fi fix](#wi-fi-the-network-drop-and-its-fix),
-a settable time limit per zone, all zones off at boot, and the
-[`resilience`](../../common/resilience/) and
-[`diagnostics`](../../common/diagnostics/) packages. Build it with any recent
-ESPHome; it was tested with 2026.10.2.
+The core package, [`gadnic-riegaut6.yaml`](gadnic-riegaut6.yaml), has
+`bk72xx` / `cb3s`, the `tuya:` component on UART1 at **9600**, logs on UART2,
+the [Wi-Fi fix](#wi-fi-the-network-drop-and-its-fix), the 8 zones, a settable
+time limit per zone, all zones off at boot, "one zone at a time" and a
+"Watering" sensor. [`extended.yaml`](extended.yaml) adds
+[history, a schedule and an alert](#extended-package). Your config adds Wi-Fi,
+the API, OTA, the web page and the [`resilience`](../../common/resilience/)
+and [`diagnostics`](../../common/diagnostics/) packages, as in
+[`example.yaml`](example.yaml) / [`example-extended.yaml`](example-extended.yaml).
+Build it with any recent ESPHome; it was tested with 2026.10.2.
 
 ## Settings
 
 | Setting | Where | Default | What it does |
 |---|---|---|---|
 | `name` / `friendly_name` | substitutions | `irrigation-controller` | Hostname and Home Assistant device. Pick before the first flash: entity ids derive from it. |
-| **Zone max runtime** | entity (Home Assistant / web page), default from `zone_max_runtime_minutes` | 30 min (1–240) | Every zone turns itself off after this long, however it was started. Kept across reboots; a change applies to zones started after it. |
+| **Zone max runtime** | entity (Home Assistant / web page), default from `gadnic_zone_max_runtime_minutes` | 60 min (1–240) | Every zone turns itself off after this long, however it was started. Kept across reboots; a change applies to zones started after it. |
+| **One zone at a time** | entity | on | Turning a zone on turns the others off. The panel's "run all" then ends with only the last zone on. |
+| `gadnic_time_id` | substitutions | `resilience_time` | The clock that answers the MCU's time request (see [Clock](#clock)). |
+| Entity names | substitutions (`gadnic_*_name`, listed at the top of each package) | English | Rename anything, e.g. for a non-English Home Assistant. Pick them before adding the device to Home Assistant: entity ids derive from them. |
 | `resilience_timezone` | substitutions | `America/Montevideo` | Timezone for the clocks. |
 | `resilience_ap_password` | substitutions (`!secret ap_password`) | — | Fallback hotspot password. |
 | `resilience_api_reboot_timeout` | substitutions | `2h` | Reboot after this long without Home Assistant. |
@@ -29,14 +36,52 @@ ESPHome; it was tested with 2026.10.2.
   after *Zone max runtime*. It also fires when the MCU reports a zone on (front
   buttons, its own timers), so those are covered too. A triac that fails short
   is not covered by any software.
-- **All zones off at boot.** 15 s after the Wi-Fi module boots, the example
+- **All zones off at boot.** 15 s after the Wi-Fi module boots, the package
   turns every zone off. After a power cut the MCU starts with everything off
   anyway; this covers an OTA update or a module crash, where the MCU would keep
   a running zone on and its time limit would restart from zero. The cost: an
   update during a watering run ends that run.
 
+- **Watering** (`device_class: running`) is on while any valve is on, whatever
+  started it.
+
 At boot the MCU answers the heartbeat and reports
 `{"p":"krvsermlavj3lypv","v":"1.0.10","m":0}`.
+
+## Extended package
+
+[`extended.yaml`](extended.yaml) loads the core and adds:
+
+- **History**, kept across reboots and written to flash only when it changes:
+  per zone *Last watering* (start time) and *Last duration* (minutes); for the
+  controller *Last watering* (the newest of any zone) and *Last limit cut*
+  (e.g. "Zone 3 29/11 07:30", the last zone the max runtime stopped). Times go
+  through a float, so they round to about 2 minutes. A run cut short by a power
+  loss isn't recorded.
+- **Schedule** (*experimental: compiled and its settings checked on the
+  device, but it has never run a real watering*). Off until *Schedule enabled* is turned on:
+
+  | Entity | Default | What it does |
+  |---|---|---|
+  | *Schedule enabled* | off | Master on/off. |
+  | *Schedule only if HA is away* | on | On: a backup that runs only when Home Assistant has been gone for *Schedule HA away (h)* (24 h). Off: the normal schedule. |
+  | *Schedule every (days)* / *Schedule start* | 2 d / 06:00 | When. It runs in a 30-minute window after the start time, if no zone has started (from any source) in the last N days. Watering by hand or from HA postpones it. |
+  | *Schedule passes* / *Schedule pause between zones* | 1 / 0 min | The zone list runs this many times, each zone getting its minutes ÷ passes, so zones soak while the others run. |
+  | *Schedule* (per zone) | `gadnic_zone_schedule_minutes` (30) | Minutes for that zone per run; 0 skips it. |
+  | *Schedule running* | — | On while a run is going. Turn it on to run now (ignoring time, days and HA); off to stop and close all zones. |
+
+  A run uses the normal zone switches, so the max runtime, the one-zone lock
+  and the history all apply.
+- **Over-limit alert.** The max runtime is a safety net, not a cap to plan
+  around, so a pass longer than it isn't split; it's flagged. Whenever a zone's
+  minutes, the passes or the max runtime change (and at boot), a zone whose
+  minutes per pass exceed the max runtime gets an ERROR in the log, *Schedule
+  over limit* (`device_class: problem`) turns on, and a Home Assistant
+  notification names the zones. It clears itself once fixed. The notification
+  needs **Allow the device to perform Home Assistant actions** on in the
+  device's ESPHome integration options; texts are in `gadnic_alert_*`.
+- Needs the [`resilience`](../../common/resilience/) package: the schedule uses
+  its clock and its "Home Assistant down" counter.
 
 ## Datapoints
 
@@ -53,7 +98,7 @@ Mapped by switching each one and checking the terminals with a meter
 | 107 | raw | `FF`. Probably the stock app's timers. Not touched. |
 | 108 | enum | `0`. Accepted 1, 2, 3 and 9 with no visible effect, and reported each back. Unknown. |
 
-dp1 and dp109 aren't in the example on purpose: eight 24 VAC solenoids at once
+dp1 and dp109 aren't in the package on purpose: eight 24 VAC solenoids at once
 may be more than the 2 A adapter gives, and nothing needs it.
 
 ## Front panel

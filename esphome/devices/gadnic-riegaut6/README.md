@@ -4,7 +4,17 @@
 are mapped and checked with a meter on the terminals, and the front buttons sync
 back. Two things are required that aren't obvious: a **build flag** that stops
 it dropping off the network, and a **zone time limit**, because the MCU happily
-runs all 8 valves at once. Both are in [`example.yaml`](example.yaml).
+runs all 8 valves at once. Both are in the packages below.
+
+Two packages, pick one:
+
+| Package | Example | What you get |
+|---|---|---|
+| **Core**: [`gadnic-riegaut6.yaml`](gadnic-riegaut6.yaml) | [`example.yaml`](example.yaml) | 8 zones (each its own sub-device in Home Assistant), zone max runtime, all zones off at boot, one zone at a time, a "Watering" sensor |
+| **Extended**: [`extended.yaml`](extended.yaml) | [`example-extended.yaml`](example-extended.yaml) | All of the core, plus history (last watering, last duration, last limit cut), a lean on-device schedule (*experimental*) and an over-limit alert in Home Assistant |
+
+The extended package loads the core by itself, so a config uses one or the
+other.
 
 Anything marked *unconfirmed* hasn't been checked with a meter, a datasheet or
 on the running device.
@@ -15,14 +25,16 @@ on the running device.
 |---|---|
 | **README** (this page) | The product, how it works, quick start |
 | [Flashing](flashing.md) | Flashing ESPHome on the CB3S **without desoldering**: pins, steps, the patched ltchiptool, what goes wrong |
-| [Firmware settings](firmware.md) | The example config and its settings, the datapoint map, front panel, LEDs, clock, and the Wi-Fi drop fix |
+| [Firmware settings](firmware.md) | The packages and their settings, the schedule, the datapoint map, front panel, LEDs, clock, and the Wi-Fi drop fix |
 | [Advanced notes](advanced.md) | Board parts and photos, headers, the stock firmware dump and what its decompile shows |
 
 ## Quick start
 
 1. Back up the stock firmware and flash ESPHome: [Flashing](flashing.md).
-2. Copy [`example.yaml`](example.yaml), fill in your secrets, pick a name, and
-   build it (keep the `LWIP_DHCP_DOES_ACD_CHECK` flag and do a clean build).
+2. Copy [`example.yaml`](example.yaml) (or
+   [`example-extended.yaml`](example-extended.yaml)), fill in your secrets,
+   pick a name, and build it. The first build must be a clean build (the
+   package sets the `LWIP_DHCP_DOES_ACD_CHECK` flag).
 3. Add it to Home Assistant. The Wi-Fi LED turns red while HA is connected.
 4. Check each zone on its terminal before connecting valves.
 
