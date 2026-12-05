@@ -32,6 +32,13 @@ substitutions:
 
   resilience_clock_synced_name: Clock synced
   resilience_device_time_name: Device time
+  # Whether the two clock entities reach Home Assistant. The clocks run either
+  # way (other components, e.g. a timestamp uptime sensor, need one); these
+  # only decide what HA sees. Device time is a debugging aid, so it stays on
+  # the device by default; set "false" to see it in HA while chasing a
+  # timezone or sync problem.
+  resilience_clock_synced_internal: "false"
+  resilience_device_time_internal: "true"
 
 wifi:
   reboot_timeout: ${resilience_wifi_reboot_timeout}
@@ -92,6 +99,7 @@ binary_sensor:
   - platform: template
     id: resilience_clock_synced
     name: ${resilience_clock_synced_name}
+    internal: ${resilience_clock_synced_internal}
     entity_category: diagnostic
     lambda: return id(resilience_time).now().is_valid();
 
@@ -101,6 +109,7 @@ text_sensor:
   - platform: template
     id: resilience_device_time
     name: ${resilience_device_time_name}
+    internal: ${resilience_device_time_internal}
     entity_category: diagnostic
     update_interval: 60s
     lambda: |-

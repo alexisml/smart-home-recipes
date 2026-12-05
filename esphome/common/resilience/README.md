@@ -50,6 +50,8 @@ platforms.
 | `resilience_wifi_reboot_timeout` | `15min` | Reboot after this long without Wi-Fi (ESPHome's default) |
 | `resilience_ntp_server_1` … `_3` | `pool.ntp.org`, `time.cloudflare.com`, `162.159.200.1` | Three is the maximum. Keep one as a raw IP. |
 | `resilience_clock_synced_name`, `resilience_device_time_name` | English | Entity names |
+| `resilience_clock_synced_internal` | `"false"` | `"true"` keeps *Clock synced* on the device, out of Home Assistant. Your own lambdas can still read it. |
+| `resilience_device_time_internal` | `"true"` | *Device time* stays on the device by default. Set `"false"` to see it in Home Assistant while chasing a timezone or sync problem. |
 
 How each default was chosen, and when to change it, is in
 [Why these numbers](#why-these-numbers).
