@@ -96,8 +96,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_SCENES): _scenes,
         }
     ).extend(cv.COMPONENT_SCHEMA),
-    # Uses Arduino's WiFiUdp; only tested on ESP8266.
-    cv.only_on(["esp8266"]),
+    # ESP8266: Arduino's WiFiUdp (tested). ESP32: lwIP sockets, ESP-IDF or
+    # Arduino (needs ESPHome's default lwIP core locking, checked at build).
+    cv.only_on(["esp8266", "esp32"]),
 )
 
 

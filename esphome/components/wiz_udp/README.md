@@ -13,8 +13,8 @@ reachable, and cut the relay only as a fallback.
 > **Experimental, but running.** Tested on one ESP8266 (a Shelly 2.5)
 > driving six WiZ bulbs of two generations: on/off, brightness, white,
 > colour, scenes, sync of changes made from outside, and the ARP workaround.
-> Commands confirm in about 0.7 s, or about 10 s from power-up. Other
-> setups are untested.
+> Commands confirm in about 0.7 s, or about 10 s from power-up. ESP32 builds
+> but is untested on hardware; other setups are untested.
 
 ## Install
 
@@ -42,7 +42,19 @@ wiz_udp:
 - The component reads bulb answers continuously. Sending, verifying and
   falling back stay in your config.
 
-ESP8266 (Arduino) only, as that's what it was tested on.
+Platforms:
+
+- **ESP8266 (Arduino)**: tested, as above. Uses Arduino's `WiFiUDP`.
+- **ESP32 (ESP-IDF or Arduino)**: builds, not yet tested on hardware. Uses a
+  non-blocking lwIP socket instead of `WiFiUDP`, and runs the ARP helpers
+  under the TCP/IP core lock (`LwIPLock`), since lwIP runs in its own task
+  there. Needs ESPHome's default `enable_lwip_tcpip_core_locking: true`; the
+  build stops with an error if it's off. Whether ESP32 needs the ARP
+  workaround at all is not known yet: try without `@mac` first.
+
+Bulb addresses in lambdas are `wiz_udp::Ip` (`fromString()`, `toString()`,
+`ip[3]` for the last octet). On ESP8266 an Arduino `IPAddress` still converts
+to it, so existing lambdas keep compiling.
 
 ## How it talks to the bulbs
 

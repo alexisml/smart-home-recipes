@@ -3,29 +3,54 @@
 // Protocol: JSON over UDP port 38899, as used by Home Assistant's WiZ
 // integration (pywizlight). Works with bulbs that accept unsigned setPilot;
 // newer firmware that requires signed commands is not supported.
-// Tested on ESP8266 (Arduino). See README.md for the API and usage.
+// Tested on ESP8266 (Arduino). ESP32 (ESP-IDF or Arduino) builds use lwIP
+// sockets instead of WiFiUDP. See README.md for the API and usage.
 #pragma once
 
-#include <WiFiUdp.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "esphome/components/json/json_util.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "esphome/components/light/light_state.h"
 #include "esphome/components/light/light_effect.h"
 #include "esphome/components/network/util.h"
 #include "esphome/core/component.h"
 #include "lwip/etharp.h"
+#include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "netif/ethernet.h"
+#ifdef USE_ESP8266
+#include <WiFiUdp.h>
+#elif defined(USE_ESP32)
+#include <sdkconfig.h>
+#include "lwip/sockets.h"
+// The ARP helpers call lwIP's raw API from the main loop task. On ESP32 that
+// is only safe under the TCP/IP core lock (esphome::LwIPLock), which needs
+// this option. ESPHome turns it on by default
+// (esp32: framework: advanced: enable_lwip_tcpip_core_locking).
+#ifndef CONFIG_LWIP_TCPIP_CORE_LOCKING
+#error "wiz_udp on ESP32 needs CONFIG_LWIP_TCPIP_CORE_LOCKING (ESPHome's default)"
+#endif
+#else
+#error "wiz_udp supports ESP8266 and ESP32 only"
+#endif
 #ifdef USE_TEXT
 #include "esphome/components/text/text.h"
 #endif
 
 namespace wiz_udp {
+
+// ESPHome's own time functions: the same on every platform and framework
+// (ESP-IDF has no Arduino millis()/delay()).
+using esphome::delay;
+using esphome::millis;
 
 static const char *const TAG = "wiz_udp";
 static const uint16_t BULB_PORT = 38899;
@@ -74,8 +99,35 @@ inline bool scene_varies_brightness(int scene) {
   return scene == 9 || scene == 10 || scene == 31 || scene == 35 || scene == 40;
 }
 
+// An IPv4 address, the same on every platform. `addr` is in lwIP's layout
+// (network byte order, as ip4_addr_t and Arduino's (uint32_t) IPAddress), so
+// ip[3] is the last octet and (uint32_t) ip can go straight into a frame.
+struct Ip {
+  uint32_t addr = 0;
+  Ip() = default;
+  explicit Ip(uint32_t a) : addr(a) {}
+#ifdef USE_ESP8266
+  // Lambdas written for the ESP8266 version pass Arduino IPAddresses.
+  Ip(const ::IPAddress &a) : addr((uint32_t) a) {}  // NOLINT: implicit on purpose
+#endif
+  bool fromString(const char *s) {
+    ip4_addr_t a;
+    if (!ip4addr_aton(s, &a)) return false;
+    this->addr = ip4_addr_get_u32(&a);
+    return true;
+  }
+  std::string toString() const {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (*this)[0], (*this)[1], (*this)[2], (*this)[3]);
+    return buf;
+  }
+  unsigned operator[](int i) const { return (this->addr >> (8 * i)) & 0xFF; }
+  explicit operator uint32_t() const { return this->addr; }
+  bool operator==(const Ip &o) const { return this->addr == o.addr; }
+};
+
 struct Bulb {
-  IPAddress ip;
+  Ip ip;
   uint32_t seen = 0;   // millis() of the last getPilot answer (0 = never)
   int8_t state = -1;   // -1 unknown, 0 off, 1 on
   uint8_t dimming = 100;
@@ -88,6 +140,12 @@ struct Bulb {
   uint32_t announced = 0;  // millis() of the last unicast ARP announcement to it
 };
 
+// --- UDP transport ----------------------------------------------------------
+// udp_send(): one datagram to <ip>:BULB_PORT; false = the stack refused it.
+// udp_recv(): the next datagram waiting on LOCAL_PORT, NUL-terminated in buf;
+// returns its length, 0 for an empty/unreadable one, -1 when none is waiting.
+#ifdef USE_ESP8266
+// Arduino's WiFiUDP, as tested. It buffers only 4 unread packets.
 inline WiFiUDP &udp() {
   static WiFiUDP u;
   static bool begun = false;
@@ -97,6 +155,68 @@ inline WiFiUDP &udp() {
   }
   return u;
 }
+
+inline bool udp_send(const Ip &ip, const std::string &msg) {
+  udp().beginPacket(::IPAddress(ip.addr), BULB_PORT);
+  udp().write((const uint8_t *) msg.data(), msg.size());
+  return udp().endPacket();
+}
+
+inline int udp_recv(char *buf, size_t size, Ip &from) {
+  if (udp().parsePacket() <= 0) return -1;
+  int n = udp().read(buf, size - 1);
+  if (n <= 0) return 0;
+  buf[n] = 0;
+  from = Ip((uint32_t) udp().remoteIP());
+  return n;
+}
+#else
+// ESP32: a non-blocking lwIP socket bound to LOCAL_PORT, opened on first use.
+// The sockets API is thread-safe, so no core lock is needed here.
+inline int udp_fd() {
+  static int fd = -1;
+  static bool warned = false;
+  if (fd >= 0) return fd;
+  int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (s >= 0) {
+    struct sockaddr_in local = {};
+    local.sin_family = AF_INET;
+    local.sin_port = htons(LOCAL_PORT);
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(s, (struct sockaddr *) &local, sizeof(local)) == 0 &&
+        fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK) == 0) {
+      fd = s;
+      return fd;
+    }
+    close(s);
+  }
+  if (!warned) ESP_LOGW(TAG, "can't open UDP port %u (errno %d)", LOCAL_PORT, errno);
+  warned = true;
+  return -1;
+}
+
+inline bool udp_send(const Ip &ip, const std::string &msg) {
+  int fd = udp_fd();
+  if (fd < 0) return false;
+  struct sockaddr_in to = {};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(BULB_PORT);
+  to.sin_addr.s_addr = ip.addr;
+  return sendto(fd, msg.data(), msg.size(), 0, (struct sockaddr *) &to, sizeof(to)) == (ssize_t) msg.size();
+}
+
+inline int udp_recv(char *buf, size_t size, Ip &from) {
+  int fd = udp_fd();
+  if (fd < 0) return -1;
+  struct sockaddr_in src = {};
+  socklen_t len = sizeof(src);
+  ssize_t n = recvfrom(fd, buf, size - 1, MSG_DONTWAIT, (struct sockaddr *) &src, &len);
+  if (n < 0) return -1;  // EWOULDBLOCK: nothing waiting
+  buf[n] = 0;
+  from = Ip(src.sin_addr.s_addr);
+  return (int) n;
+}
+#endif
 
 inline std::vector<Bulb> &bulbs() {
   static std::vector<Bulb> v;
@@ -142,7 +262,7 @@ inline void set_ips(const std::string &s) {
       mac_txt = tok.substr(at + 1);
       tok = tok.substr(0, at);
     }
-    IPAddress ip;
+    Ip ip;
     if (!tok.empty() && ip.fromString(tok.c_str())) {
       Bulb b;
       b.ip = ip;
@@ -168,8 +288,13 @@ inline void set_ips(const std::string &s) {
 // unicast straight away, and arp_announce() tells the bulb our MAC so its
 // answers come back. (This core's lwIP has static ARP entries compiled
 // out, so the entry is refreshed before sends instead.)
+//
+// All three touch lwIP's raw API, so each holds esphome::LwIPLock: the
+// TCP/IP core lock on ESP32 (the stack runs in its own task there), a no-op
+// on ESP8266. The lock nests, so arp_prime() can call arp_known().
 
-inline bool arp_known(const IPAddress &ip) {
+inline bool arp_known(const Ip &ip) {
+  esphome::LwIPLock lock;
   struct netif *nif = netif_default;
   if (nif == nullptr) return false;
   ip4_addr_t a;
@@ -180,6 +305,7 @@ inline bool arp_known(const IPAddress &ip) {
 }
 
 inline void arp_prime(const Bulb &b) {
+  esphome::LwIPLock lock;
   struct netif *nif = netif_default;
   if (!b.has_mac || nif == nullptr || arp_known(b.ip)) return;
   struct pbuf *p = pbuf_alloc(PBUF_RAW, 42, PBUF_RAM);
@@ -205,7 +331,9 @@ inline void arp_prime(const Bulb &b) {
   uint32_t tip = ip4_addr_get_u32(netif_ip4_addr(nif));
   memcpy(a + 24, &tip, 4);
   // Straight into lwIP's Ethernet input, as the ESP8266 glue does for every
-  // received frame (netif->input is a stub there). It takes the pbuf.
+  // received frame (netif->input is a stub there). On ESP32 the stack's own
+  // task does the same for received frames; under the core lock this call
+  // is equivalent. It takes the pbuf.
   ethernet_input(p, nif);
 }
 
@@ -234,6 +362,7 @@ inline uint32_t &arp_failed() {
 }
 
 inline void arp_announce(Bulb &b, bool force = false) {
+  esphome::LwIPLock lock;
   struct netif *nif = netif_default;
   if (!b.has_mac || nif == nullptr) return;
   uint32_t now = millis();
@@ -284,7 +413,8 @@ inline Stats &stats() {
 
 inline void poll();  // defined below
 
-// Commands go out as fast as the ESP8266 allows. Its WiFi transmit queue is
+// Commands go out as fast as the ESP8266 allows (ESP32 has a bigger queue;
+// the same spacing is kept there, it costs ~25 ms for six bulbs). Its WiFi transmit queue is
 // tiny: UDP packets sent back to back are dropped silently (in testing only
 // the first of a burst of six went out). So consecutive sends are spaced
 // SEND_GAP_MS apart - about 25 ms for six bulbs, "at once" to the eye - and
@@ -292,7 +422,7 @@ inline void poll();  // defined below
 // retried once.
 static const uint32_t SEND_GAP_MS = 4;
 
-inline void send_to(const IPAddress &ip, const std::string &msg) {
+inline void send_to(const Ip &ip, const std::string &msg) {
   static uint32_t last = 0;
   while (millis() - last < SEND_GAP_MS) {
     delay(1);  // lets the WiFi stack run
@@ -304,10 +434,8 @@ inline void send_to(const IPAddress &ip, const std::string &msg) {
     arp_announce(b);
   }
   for (int attempt = 0; attempt < 2; attempt++) {
-    udp().beginPacket(ip, BULB_PORT);
-    udp().write((const uint8_t *) msg.data(), msg.size());
     stats().tx++;
-    if (udp().endPacket()) break;
+    if (udp_send(ip, msg)) break;
     stats().tx_fail++;
     delay(5);
     poll();
@@ -336,7 +464,7 @@ inline uint32_t &ask_mask() {
 inline void ask(size_t i) {
   if (i < 32) ask_mask() |= (1u << i);
 }
-inline void ask_bulb(const IPAddress &ip) {
+inline void ask_bulb(const Ip &ip) {
   for (size_t i = 0; i < bulbs().size(); i++)
     if (bulbs()[i].ip == ip) ask(i);
 }
@@ -366,13 +494,12 @@ inline void ask_next() {
 // Drain the socket; record getPilot answers per bulb. Call often (interval).
 inline void poll() {
   char buf[512];
-  while (udp().parsePacket() > 0) {
-    int n = udp().read(buf, sizeof(buf) - 1);
-    if (n <= 0) continue;
-    buf[n] = 0;
+  Ip from;
+  int n;
+  while ((n = udp_recv(buf, sizeof(buf), from)) >= 0) {
+    if (n == 0) continue;
     if (strstr(buf, "\"getPilot\"") == nullptr) continue;  // setPilot acks etc.
     stats().rx++;
-    IPAddress from = udp().remoteIP();
     bool known = false;
     for (auto &b : bulbs()) {
       if (!(b.ip == from)) continue;
