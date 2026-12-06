@@ -589,9 +589,17 @@ struct Target {
   int dimming = 100;  // 10..100
   bool rgb = false;
   int r = 255, g = 255, b = 255;
-  int temp = 2700;    // Kelvin, white mode
+  int temp = 2700;    // Kelvin, white mode; 0 = none (dimmable-white bulbs)
   int scene = 0;      // >0: WiZ scene (effect) instead of colour/white
 };
+
+// Dimmable-white bulbs (WiZ "DW": brightness only, fixed white). Set by the
+// component when its light has neither colour nor colour temperature; then
+// commands carry no "temp" and answers aren't checked for one.
+inline bool &dim_only() {
+  static bool d = false;
+  return d;
+}
 
 inline Target target_off() { return Target(); }
 
@@ -611,6 +619,10 @@ inline Target target_on(float brightness, bool color, float r, float g, float b,
     t.temp = mireds > 0 ? (int) (1000000.0f / mireds + 0.5f) : 2700;
     if (t.temp < 2200) t.temp = 2200;
     if (t.temp > 6500) t.temp = 6500;
+  }
+  if (dim_only()) {
+    t.rgb = false;
+    t.temp = 0;
   }
   return t;
 }
@@ -636,6 +648,8 @@ inline std::string pilot(const Target &t) {
     snprintf(out, sizeof(out),
              "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d,\"r\":%d,\"g\":%d,\"b\":%d}}",
              t.dimming, t.r, t.g, t.b);
+  } else if (t.temp <= 0) {
+    snprintf(out, sizeof(out), "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d}}", t.dimming);
   } else {
     snprintf(out, sizeof(out), "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d,\"temp\":%d}}",
              t.dimming, t.temp);
@@ -663,6 +677,7 @@ inline bool matches(const Bulb &b, const Target &t) {
     return b.scene == t.scene && (scene_varies_brightness(t.scene) || abs((int) b.dimming - t.dimming) <= 2);
   if (abs((int) b.dimming - t.dimming) > 1) return false;
   if (t.rgb) return b.rgb && same_color(b.r, b.g, b.b, t.r, t.g, t.b);
+  if (t.temp <= 0) return !b.rgb;  // brightness only
   return !b.rgb && abs((int) b.temp - t.temp) <= 50;
 }
 
@@ -727,6 +742,10 @@ inline Target target_of(const Bulb &b) {
   t.g = b.g;
   t.b = b.b;
   if (b.temp > 0) t.temp = b.temp;
+  if (dim_only()) {
+    t.rgb = false;
+    t.temp = 0;
+  }
   // Scene 11 is also what plain warm white reports; restore it as white.
   t.scene = is_scene(b.scene) ? b.scene : 0;
   return t;
@@ -875,6 +894,8 @@ inline bool sync_light(esphome::light::LightState *l, bool relay_on, uint32_t ma
     float bri = std::max(0.1f, g.brightness);
     if (g.scene > 0) {
       differs = cur_scene != g.scene || fabsf(bri - std::max(0.1f, v.get_brightness())) > 0.02f;
+    } else if (dim_only()) {
+      differs = cur_scene != 0 || fabsf(bri - std::max(0.1f, v.get_brightness())) > 0.02f;
     } else {
       bool is_rgb = v.get_color_mode() == ColorMode::RGB;
       float mireds = std::min(1000000.0f / 2200.0f, std::max(1000000.0f / 6500.0f, g.mireds));
@@ -894,7 +915,9 @@ inline bool sync_light(esphome::light::LightState *l, bool relay_on, uint32_t ma
       call.set_effect(eff);  // (no transition: ESPHome rejects it with an effect)
     } else {
       call.set_effect("None");
-      if (g.rgb) {
+      if (dim_only()) {
+        // brightness only: nothing more to set
+      } else if (g.rgb) {
         call.set_color_mode(ColorMode::RGB);
         call.set_red(g.r);
         call.set_green(g.g);
@@ -924,9 +947,19 @@ class WizUdp : public esphome::Component {
   }
   // Call after all add_scene() and before the light's setup(). The light keeps
   // a pointer to effects_, which never changes after this.
-  void attach_scenes(esphome::light::LightState *l) { l->add_effects(this->effects_.data(), this->effects_.size()); }
+  void attach_scenes(esphome::light::LightState *l) {
+    l->add_effects(this->effects_.data(), this->effects_.size());
+    this->light_ = l;
+  }
 
   void setup() override {
+    if (this->light_ != nullptr) {
+      using esphome::light::ColorCapability;
+      auto traits = this->light_->get_traits();
+      dim_only() = !traits.supports_color_capability(ColorCapability::RGB) &&
+                   !traits.supports_color_capability(ColorCapability::COLOR_TEMPERATURE);
+      if (dim_only()) ESP_LOGI(TAG, "brightness-only light: no colour temperature sent");
+    }
 #ifdef USE_TEXT
     if (this->bulbs_text_ != nullptr) {
       set_ips(this->bulbs_text_->state);
@@ -943,6 +976,7 @@ class WizUdp : public esphome::Component {
 
  protected:
   std::vector<esphome::light::LightEffect *> effects_;
+  esphome::light::LightState *light_{nullptr};
 #ifdef USE_TEXT
   esphome::text::Text *bulbs_text_{nullptr};
 #endif

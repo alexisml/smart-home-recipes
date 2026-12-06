@@ -52,6 +52,12 @@ Platforms:
   build stops with an error if it's off. Whether ESP32 needs the ARP
   workaround at all is not known yet: try without `@mac` first.
 
+Dimmable-white bulbs (WiZ "DW", brightness only): give the component a
+`monochromatic` light (no colour, no colour temperature). It then sends
+brightness without `temp` and confirms on state and brightness only. List
+only the scenes DW bulbs support: 9, 10, 14, 29, 31, 32, 34, 35 (pywizlight's
+`DW_SCENES`). Untested on hardware.
+
 Bulb addresses in lambdas are `wiz_udp::Ip` (`fromString()`, `toString()`,
 `ip[3]` for the last octet). On ESP8266 an Arduino `IPAddress` still converts
 to it, so existing lambdas keep compiling.
