@@ -595,7 +595,7 @@ struct Target {
 
 // Dimmable-white bulbs (WiZ "DW": brightness only, fixed white). Set by the
 // component when its light has neither colour nor colour temperature; then
-// commands carry no "temp" and answers aren't checked for one.
+// targets have temp 0, and answers are checked for brightness and no scene.
 inline bool &dim_only() {
   static bool d = false;
   return d;
@@ -649,7 +649,10 @@ inline std::string pilot(const Target &t) {
              "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d,\"r\":%d,\"g\":%d,\"b\":%d}}",
              t.dimming, t.r, t.g, t.b);
   } else if (t.temp <= 0) {
-    snprintf(out, sizeof(out), "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d}}", t.dimming);
+    // Dimmable white. "dimming" alone keeps a running scene going; any "temp"
+    // ends it (the bulb ignores the value and reports its own fixed white).
+    snprintf(out, sizeof(out), "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d,\"temp\":2700}}",
+             t.dimming);
   } else {
     snprintf(out, sizeof(out), "{\"method\":\"setPilot\",\"params\":{\"state\":true,\"dimming\":%d,\"temp\":%d}}",
              t.dimming, t.temp);
@@ -677,7 +680,7 @@ inline bool matches(const Bulb &b, const Target &t) {
     return b.scene == t.scene && (scene_varies_brightness(t.scene) || abs((int) b.dimming - t.dimming) <= 2);
   if (abs((int) b.dimming - t.dimming) > 1) return false;
   if (t.rgb) return b.rgb && same_color(b.r, b.g, b.b, t.r, t.g, t.b);
-  if (t.temp <= 0) return !b.rgb;  // brightness only
+  if (t.temp <= 0) return !b.rgb && (b.scene == 0 || b.scene == SCENE_WARM_WHITE);  // brightness only
   return !b.rgb && abs((int) b.temp - t.temp) <= 50;
 }
 

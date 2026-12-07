@@ -13,8 +13,9 @@ reachable, and cut the relay only as a fallback.
 > **Experimental, but running.** Tested on one ESP8266 (a Shelly 2.5)
 > driving six WiZ bulbs of two generations: on/off, brightness, white,
 > colour, scenes, sync of changes made from outside, and the ARP workaround.
-> Commands confirm in about 0.7 s, or about 10 s from power-up. ESP32 builds
-> but is untested on hardware; other setups are untested.
+> Commands confirm in about 0.7 s, or about 10 s from power-up. Also tested
+> for an evening on one ESP32 (ESP-IDF) with two dimmable-white bulbs, where
+> one bulb missed a command once. Other setups are untested.
 
 ## Install
 
@@ -45,18 +46,20 @@ wiz_udp:
 Platforms:
 
 - **ESP8266 (Arduino)**: tested, as above. Uses Arduino's `WiFiUDP`.
-- **ESP32 (ESP-IDF or Arduino)**: builds, not yet tested on hardware. Uses a
+- **ESP32**: lightly tested on ESP-IDF; Arduino only builds. Uses a
   non-blocking lwIP socket instead of `WiFiUDP`, and runs the ARP helpers
   under the TCP/IP core lock (`LwIPLock`), since lwIP runs in its own task
   there. Needs ESPHome's default `enable_lwip_tcpip_core_locking: true`; the
-  build stops with an error if it's off. Whether ESP32 needs the ARP
-  workaround at all is not known yet: try without `@mac` first.
+  build stops with an error if it's off. One bulb that stopped answering did
+  better with the `ip@mac` ARP workaround, so ESP32 can need it too.
 
 Dimmable-white bulbs (WiZ "DW", brightness only): give the component a
-`monochromatic` light (no colour, no colour temperature). It then sends
-brightness without `temp` and confirms on state and brightness only. List
+`monochromatic` light (no colour, no colour temperature). It then
+confirms on state, brightness and no scene running; commands carry a fixed
+`temp` only because that is what ends a scene on these bulbs. List
 only the scenes DW bulbs support: 9, 10, 14, 29, 31, 32, 34, 35 (pywizlight's
-`DW_SCENES`). Untested on hardware.
+`DW_SCENES`). Tested on an ESP32 with two SHDW9 bulbs: on/off, brightness,
+scenes 14 and 29.
 
 Bulb addresses in lambdas are `wiz_udp::Ip` (`fromString()`, `toString()`,
 `ip[3]` for the last octet). On ESP8266 an Arduino `IPAddress` still converts
