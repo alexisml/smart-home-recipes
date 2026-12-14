@@ -11,6 +11,7 @@ Each one is self-contained: take the one you need, nothing else comes with it.
 |---|---|---|
 | [`midea-uart`](esphome/devices/midea-uart/) | Midea-protocol ACs over UART (SLWF-01Pro and similar) | LED button with real state, LED off at power-on, Turbo/Eco switches, Clean button |
 | [`xiaomi-bslamp2`](esphome/devices/xiaomi-bslamp2/) | Xiaomi Mijia Bedside Lamp 2 (MJCTD02YL) | On-device sunrise, alert/warning pulses, five scene effects, gentler defaults |
+| [`growatt-mid`](esphome/devices/growatt-mid/) | Growatt MID three-phase solar inverters, with an ESP32 and an RS485 transceiver | Live power, voltages, energy and status over Modbus, without the cloud. Sane values at night, a multimeter test for the wiring, a register dump. Notes for adapting it to other Growatt models. Working on one unit. |
 | [`resilience`](esphome/common/resilience/) | Any ESP8266/ESP32 device that must keep working without HA, Wi-Fi or power | Two clock sources, sane reboot timeouts, fallback hotspot, "clock synced" and "minutes without HA" signals. The README is a guide built around a pool pump controller. |
 | [`diagnostics`](esphome/common/diagnostics/) | Any ESP8266/ESP32 device | Last boot, reset reason, ESPHome version, Wi-Fi signal, status |
 
@@ -82,6 +83,9 @@ package's README has a Credits section saying exactly what came from where.
   protocol details used by `wiz_udp`
 - [mmakaay/esphome-xiaomi_bslamp2](https://github.com/mmakaay/esphome-xiaomi_bslamp2):
   the Bedside Lamp 2 component and packages `xiaomi-bslamp2` builds on
+- [0xAHA/Growatt_ModbusTCP](https://github.com/0xAHA/Growatt_ModbusTCP): the
+  Growatt register table and MID profile `growatt-mid` is built on and checked
+  against
 
 ## License
 

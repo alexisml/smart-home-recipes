@@ -1,0 +1,647 @@
+# --------------------------------------------------------------------------
+# Growatt MID three-phase inverter over RS485 (Modbus RTU)
+#
+# Reads a Growatt inverter's live values from its RS485 port, with no cloud:
+# PV inputs, AC power, voltages and currents, energy counters, temperature,
+# status and fault codes.
+#
+# For an ESP32 with any RS485 transceiver. Made on a MID 15KTL3-XL2; other
+# Growatt models need their own register addresses (README.md, "Other Growatt
+# inverters").
+#
+# READ-ONLY: every request is function 04 (read input registers). The register
+# dump tool can also use 03 (read holding registers). Nothing here writes to
+# the inverter.
+#
+# Your own config provides the board, wifi, api, ota and logger. See
+# example.yaml and README.md.
+#
+# Register addresses from the Growatt V1.39 table published by
+# github.com/0xAHA/Growatt_ModbusTCP (MIT), checked on one real unit.
+#
+# SPDX-License-Identifier: MIT
+# --------------------------------------------------------------------------
+
+substitutions:
+  # ---- Your inverter ------------------------------------------------------
+  # Modbus address. Growatt's default is 1; the inverter's display shows it.
+  growatt_address: "1"
+  # Which grid voltages start enabled in HA; the others are there, disabled.
+  #   wye:   phase to neutral, R/S/T (4-wire service)
+  #   delta: phase to phase, RS/ST/TR (3-wire service, no neutral)
+  # This and growatt_pv_inputs only apply when HA first adds an entity.
+  growatt_grid_type: wye
+  # 2 or 3, unquoted. 2 leaves the PV3 entities disabled.
+  growatt_pv_inputs: 3
+  # Most power the inverter can make, in kW, with some margin. A jump in
+  # "Energy total" bigger than this allows is dropped as a bad reading.
+  growatt_max_kw: "20"
+  # How often everything is read. One speed for all, so the PV inputs always
+  # add up to the total.
+  growatt_poll_interval: 10s
+
+  # ---- Wiring -------------------------------------------------------------
+  # Any free GPIO works. Avoid boot strapping pins.
+  growatt_tx_pin: "17"             # to the transceiver's DI
+  growatt_rx_pin: "16"             # from RO (3.3 V at most! see hardware.md)
+  growatt_flow_control_pin: "4"    # to DE and RE together (high = transmit)
+
+  # ---- Features: true = present, false = hidden and inert -----------------
+  # Unquoted true/false only. Anything else fails validation.
+  # Bench test for the transceiver, Modbus log and register dump. Use it while
+  # bringing the board up, then turn it off.
+  growatt_test_tools: false
+
+  # ---- Status texts -------------------------------------------------------
+  growatt_status_waiting: Waiting
+  growatt_status_normal: Normal
+  growatt_status_fault: Fault
+  growatt_status_unknown: Code          # followed by the number
+  growatt_status_no_answer: No answer   # the link is down, as every night
+
+  # ---- Entity names -------------------------------------------------------
+  growatt_status_name: Inverter status
+  growatt_link_name: Inverter link
+  growatt_status_code_name: Status code
+  growatt_pv_power_name: PV power
+  growatt_pv1_voltage_name: PV1 voltage
+  growatt_pv1_current_name: PV1 current
+  growatt_pv1_power_name: PV1 power
+  growatt_pv2_voltage_name: PV2 voltage
+  growatt_pv2_current_name: PV2 current
+  growatt_pv2_power_name: PV2 power
+  growatt_pv3_voltage_name: PV3 voltage
+  growatt_pv3_current_name: PV3 current
+  growatt_pv3_power_name: PV3 power
+  growatt_ac_power_name: AC power
+  growatt_ac_frequency_name: Frequency
+  growatt_ac_voltage_r_name: Voltage R
+  growatt_ac_voltage_s_name: Voltage S
+  growatt_ac_voltage_t_name: Voltage T
+  growatt_ac_voltage_rs_name: Voltage RS
+  growatt_ac_voltage_st_name: Voltage ST
+  growatt_ac_voltage_tr_name: Voltage TR
+  growatt_ac_current_r_name: Current R
+  growatt_ac_current_s_name: Current S
+  growatt_ac_current_t_name: Current T
+  growatt_energy_today_name: Energy today
+  growatt_energy_total_name: Energy total
+  growatt_pv1_energy_today_name: PV1 energy today
+  growatt_pv1_energy_total_name: PV1 energy total
+  growatt_pv2_energy_today_name: PV2 energy today
+  growatt_pv2_energy_total_name: PV2 energy total
+  growatt_pv3_energy_today_name: PV3 energy today
+  growatt_pv3_energy_total_name: PV3 energy total
+  growatt_temperature_name: Temperature
+  growatt_derating_code_name: Derating code
+  growatt_fault_code_name: Fault code
+  growatt_warning_code_name: Warning code
+  growatt_pv_insulation_name: PV insulation
+  # Test tools
+  growatt_bus_test_name: RS485 bus test
+  growatt_modbus_log_name: Modbus log
+  growatt_dump_start_name: Dump start
+  growatt_dump_holding_name: Dump holding registers
+  growatt_dump_name: Dump registers
+
+globals:
+  # millis() of the last real answer from the inverter. Feeds the link sensor,
+  # which tells a dead link from an inverter making 0 W.
+  - id: growatt_last_rx_ms
+    type: uint32_t
+    initial_value: "0"
+
+# ---- bus -------------------------------------------------------------------
+uart:
+  - id: growatt_uart
+    tx_pin: ${growatt_tx_pin}
+    rx_pin: ${growatt_rx_pin}
+    # Here, not under modbus:, so the ESP32's hardware RS485 mode drives the pin
+    # and ignores RX while sending. Under modbus:, boards whose RX line drops
+    # while transmitting read a stray 00 before every answer, and ESPHome throws
+    # good replies away because of it.
+    flow_control_pin: ${growatt_flow_control_pin}
+    baud_rate: 9600
+    # 8N1 is ESPHome's default and Growatt's.
+    # Watches both directions without consuming anything: notes the last real
+    # answer for the link sensor, and logs every frame while "Modbus log" is on.
+    debug:
+      direction: BOTH
+      dummy_receiver: false
+      after:
+        timeout: 20ms
+      sequence:
+        - lambda: |-
+            // Right address, function 04, at least one register: noise doesn't count.
+            if (direction == uart::UART_DIRECTION_RX && bytes.size() >= 7 &&
+                bytes[0] == ${growatt_address} && bytes[1] == 0x04) id(growatt_last_rx_ms) = millis();
+            // Not UARTDebug::log_hex: that logs at DEBUG, hidden at level INFO.
+            if (id(growatt_modbus_log).state) {
+              std::string hex = format_hex_pretty(bytes.data(), bytes.size(), ' ', false);
+              ESP_LOGI("modbus_hex", "%s %s", direction == uart::UART_DIRECTION_RX ? "<<<" : ">>>", hex.c_str());
+            }
+
+modbus:
+  id: growatt_modbus
+  uart_id: growatt_uart
+  send_wait_time: 500ms      # give up on a request after this
+  turnaround_time: 150ms     # gap between requests
+
+modbus_controller:
+  - id: growatt_inverter
+    modbus_id: growatt_modbus
+    address: ${growatt_address}
+    update_interval: ${growatt_poll_interval}
+    # The inverter turns off at night, and its RS485 with it: fail fast, then
+    # skip polls so the log isn't a wall of timeouts.
+    max_cmd_retries: 2
+    offline_skip_updates: 3
+    # Stale values must not look live. With no answer, power reads 0 W so sums
+    # in HA keep working, and the other instant readings go to unknown. Energy
+    # counters keep their last value. The status and the link sensor tell a
+    # silent inverter from a real 0 W.
+    on_offline:
+      then:
+        - script.execute: growatt_blank_live_values
+
+script:
+  - id: growatt_blank_live_values
+    then:
+      - lambda: |-
+          for (auto *s : {id(growatt_ac_power), id(growatt_pv_power), id(growatt_pv1_power),
+                          id(growatt_pv2_power), id(growatt_pv3_power)})
+            s->publish_state(0);
+          for (auto *s : {id(growatt_pv1_voltage), id(growatt_pv1_current),
+                          id(growatt_pv2_voltage), id(growatt_pv2_current),
+                          id(growatt_pv3_voltage), id(growatt_pv3_current),
+                          id(growatt_ac_frequency),
+                          id(growatt_ac_voltage_r), id(growatt_ac_voltage_s), id(growatt_ac_voltage_t),
+                          id(growatt_ac_voltage_rs), id(growatt_ac_voltage_st), id(growatt_ac_voltage_tr),
+                          id(growatt_ac_current_r), id(growatt_ac_current_s), id(growatt_ac_current_t),
+                          id(growatt_temperature), id(growatt_pv_insulation),
+                          id(growatt_status_code), id(growatt_fault_code),
+                          id(growatt_warning_code), id(growatt_derating_code)})
+            s->publish_state(NAN);
+          id(growatt_status).publish_state("${growatt_status_no_answer}");
+
+  # Ends a forgotten bus test. While it holds the bus, nothing is read.
+  - id: growatt_bus_test_timeout
+    mode: restart
+    then:
+      - delay: 10min
+      - select.set:
+          id: growatt_bus_test
+          option: "Off"
+
+# in full instead. Top-level keys starting with a dot are ignored.
+.growatt_templates:
+  reading: &reading
+    platform: modbus_controller
+    modbus_controller_id: growatt_inverter
+    register_type: read
+  voltage: &voltage
+    <<: *reading
+    value_type: U_WORD
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+  current: &current
+    <<: *reading
+    value_type: U_WORD
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+  power: &power
+    <<: *reading
+    value_type: U_DWORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - multiply: 0.1
+  energy_bare: &energy_bare  # no filters: the sensor brings its own
+    <<: *reading
+    value_type: U_DWORD
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 1
+  energy: &energy
+    <<: *energy_bare
+    filters:
+      - multiply: 0.1
+  code: &code
+    <<: *reading
+    value_type: U_WORD
+    entity_category: diagnostic
+    accuracy_decimals: 0
+  # Enabled or not by growatt_grid_type.
+  voltage_phase: &voltage_phase
+    <<: *voltage
+    disabled_by_default: ${ (growatt_grid_type == 'delta') if growatt_grid_type in ['delta', 'wye'] else 'growatt_grid_type must be delta or wye' }
+  voltage_line: &voltage_line
+    <<: *voltage
+    disabled_by_default: ${ (growatt_grid_type == 'wye') if growatt_grid_type in ['delta', 'wye'] else 'growatt_grid_type must be delta or wye' }
+  # Lifetime counter that drops zeros and decreases: HA would read them as a
+  # meter reset and count everything again.
+  energy_guarded: &energy_guarded
+    <<: *energy_bare
+    filters:
+      - multiply: 0.1
+      - lambda: |-
+          static float last = 0;
+          if (x <= 0 || x < last) return {};
+          last = x;
+          return x;
+
+# ---- readings (input registers 0-124, Growatt V1.39 "legacy" block) ----------
+# Scales per Growatt V1.39: x0.1 unless noted; 32-bit values are two
+# registers, high word first (U_DWORD). reuse_previous_range bridges unused
+# registers so nearby ones share a request.
+# Full register table: registers.md beside this file.
+sensor:
+  # Raw status code; the text version below is what HA shows.
+  - <<: *code
+    id: growatt_status_code
+    name: ${growatt_status_code_name}
+    address: 0
+    on_value:
+      - lambda: |-
+          if (std::isnan(x)) return;  // blanked: the status text is set there
+          int c = (int) x;
+          const char *t = c == 0 ? "${growatt_status_waiting}" : c == 1 ? "${growatt_status_normal}" : c == 3 ? "${growatt_status_fault}" : nullptr;
+          if (t != nullptr) id(growatt_status).publish_state(t);
+          else id(growatt_status).publish_state("${growatt_status_unknown} " + to_string(c));
+
+  - <<: *power
+    id: growatt_pv_power
+    name: ${growatt_pv_power_name}
+    address: 1
+
+  - <<: *voltage
+    id: growatt_pv1_voltage
+    name: ${growatt_pv1_voltage_name}
+    address: 3
+  - <<: *current
+    id: growatt_pv1_current
+    name: ${growatt_pv1_current_name}
+    address: 4
+  - <<: *power
+    id: growatt_pv1_power
+    name: ${growatt_pv1_power_name}
+    address: 5
+
+  - <<: *voltage
+    id: growatt_pv2_voltage
+    name: ${growatt_pv2_voltage_name}
+    address: 7
+  - <<: *current
+    id: growatt_pv2_current
+    name: ${growatt_pv2_current_name}
+    address: 8
+  - <<: *power
+    id: growatt_pv2_power
+    name: ${growatt_pv2_power_name}
+    address: 9
+
+  - <<: *voltage
+    id: growatt_pv3_voltage
+    name: ${growatt_pv3_voltage_name}
+    disabled_by_default: ${ (growatt_pv_inputs == 2) if growatt_pv_inputs in [2, 3] else 'growatt_pv_inputs must be 2 or 3, unquoted' }
+    address: 11
+  - <<: *current
+    id: growatt_pv3_current
+    name: ${growatt_pv3_current_name}
+    disabled_by_default: ${ (growatt_pv_inputs == 2) if growatt_pv_inputs in [2, 3] else 'growatt_pv_inputs must be 2 or 3, unquoted' }
+    address: 12
+  - <<: *power
+    id: growatt_pv3_power
+    name: ${growatt_pv3_power_name}
+    disabled_by_default: ${ (growatt_pv_inputs == 2) if growatt_pv_inputs in [2, 3] else 'growatt_pv_inputs must be 2 or 3, unquoted' }
+    address: 13
+
+  # Signed, unlike the PV ones: it may go slightly negative.
+  - platform: modbus_controller
+    modbus_controller_id: growatt_inverter
+    id: growatt_ac_power
+    name: ${growatt_ac_power_name}
+    register_type: read
+    address: 35
+    value_type: S_DWORD
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: growatt_inverter
+    id: growatt_ac_frequency
+    name: ${growatt_ac_frequency_name}
+    register_type: read
+    address: 37
+    value_type: U_WORD
+    unit_of_measurement: Hz
+    device_class: frequency
+    state_class: measurement
+    accuracy_decimals: 2
+    filters:
+      - multiply: 0.01
+  - <<: *voltage_phase
+    id: growatt_ac_voltage_r
+    name: ${growatt_ac_voltage_r_name}
+    address: 38
+  - <<: *current
+    id: growatt_ac_current_r
+    name: ${growatt_ac_current_r_name}
+    address: 39
+  - <<: *voltage_phase
+    id: growatt_ac_voltage_s
+    name: ${growatt_ac_voltage_s_name}
+    address: 42
+    # Stretch the previous request over 40-41 (phase R power, unused), so
+    # 35-47 is one request instead of three.
+    reuse_previous_range: true
+  - <<: *current
+    id: growatt_ac_current_s
+    name: ${growatt_ac_current_s_name}
+    address: 43
+  - <<: *voltage_phase
+    id: growatt_ac_voltage_t
+    name: ${growatt_ac_voltage_t_name}
+    address: 46
+    reuse_previous_range: true
+  - <<: *current
+    id: growatt_ac_current_t
+    name: ${growatt_ac_current_t_name}
+    address: 47
+
+  # Phase-to-phase voltage: what a delta service really delivers (the R/S/T
+  # ones above are to a virtual neutral there). See growatt_grid_type.
+  - <<: *voltage_line
+    id: growatt_ac_voltage_rs
+    name: ${growatt_ac_voltage_rs_name}
+    address: 50
+    reuse_previous_range: true
+  - <<: *voltage_line
+    id: growatt_ac_voltage_st
+    name: ${growatt_ac_voltage_st_name}
+    address: 51
+  - <<: *voltage_line
+    id: growatt_ac_voltage_tr
+    name: ${growatt_ac_voltage_tr_name}
+    address: 52
+
+  - <<: *energy
+    id: growatt_energy_today
+    name: ${growatt_energy_today_name}
+    address: 53
+  # For the HA Energy dashboard. Guarded: HA reads any drop as a meter reset
+  # and would count the whole lifetime again, so a reading lower than the last
+  # one, or a jump the inverter can't make, is dropped. The allowed jump grows
+  # with the time since the last good reading (growatt_max_kw, plus 1 kWh), so
+  # a long gap in the link can't make it reject good values forever.
+  - <<: *energy_bare
+    id: growatt_energy_total
+    name: ${growatt_energy_total_name}
+    address: 55
+    filters:
+      - multiply: 0.1
+      - lambda: |-
+          static float last = 0;
+          static uint32_t last_ms = 0;
+          float max_jump = 1.0f + ${growatt_max_kw} * 1.0f * (millis() - last_ms) / 3600000.0f;
+          if (x <= 0 || x < last || (last > 0 && x - last > max_jump)) {
+            ESP_LOGW("growatt", "Energy total dropped: %.1f (last %.1f)", x, last);
+            return {};
+          }
+          last = x;
+          last_ms = millis();
+          return x;
+
+  # DC energy per input (MPPT), today and lifetime. Off in HA until enabled.
+  # Lifetime ones drop zeros and decreases, which HA would read as a reset.
+  - <<: *energy
+    id: growatt_pv1_energy_today
+    name: ${growatt_pv1_energy_today_name}
+    disabled_by_default: true
+    address: 59
+    reuse_previous_range: true
+  - <<: *energy_guarded
+    id: growatt_pv1_energy_total
+    name: ${growatt_pv1_energy_total_name}
+    disabled_by_default: true
+    address: 61
+  - <<: *energy
+    id: growatt_pv2_energy_today
+    name: ${growatt_pv2_energy_today_name}
+    disabled_by_default: true
+    address: 63
+  - <<: *energy_guarded
+    id: growatt_pv2_energy_total
+    name: ${growatt_pv2_energy_total_name}
+    disabled_by_default: true
+    address: 65
+  - <<: *energy
+    id: growatt_pv3_energy_today
+    name: ${growatt_pv3_energy_today_name}
+    disabled_by_default: true
+    address: 67
+  - <<: *energy_guarded
+    id: growatt_pv3_energy_total
+    name: ${growatt_pv3_energy_total_name}
+    disabled_by_default: true
+    address: 69
+
+  - platform: modbus_controller
+    modbus_controller_id: growatt_inverter
+    id: growatt_temperature
+    name: ${growatt_temperature_name}
+    register_type: read
+    address: 93
+    value_type: S_WORD
+    unit_of_measurement: °C
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+
+  # Why the inverter is holding power back, 0 = it isn't. Only 0 seen so far,
+  # and the published code lists disagree: see registers.md before trusting
+  # one. Off in HA until enabled.
+  - <<: *code
+    id: growatt_derating_code
+    name: ${growatt_derating_code_name}
+    disabled_by_default: true
+    address: 104
+    icon: mdi:speedometer-slow
+
+  # Why the status says Fault. Raw numbers, 0 = none; look them up in the
+  # manual. Only 0 seen so far, so these two registers are unconfirmed.
+  - <<: *code
+    id: growatt_fault_code
+    name: ${growatt_fault_code_name}
+    icon: mdi:alert-circle-outline
+    address: 105
+  - <<: *code
+    id: growatt_warning_code
+    name: ${growatt_warning_code_name}
+    icon: mdi:alert-outline
+    address: 112
+    reuse_previous_range: true
+
+  # PV insulation to ground. 65530 and up is the inverter's "not measured" code
+  # (Growatt_ModbusTCP has seen it on other units too), shown as unknown. Off in
+  # HA until enabled.
+  - platform: modbus_controller
+    modbus_controller_id: growatt_inverter
+    id: growatt_pv_insulation
+    name: ${growatt_pv_insulation_name}
+    disabled_by_default: true
+    register_type: read
+    address: 200
+    value_type: U_WORD
+    unit_of_measurement: kΩ
+    state_class: measurement
+    icon: mdi:shield-check-outline
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    filters:
+      - lambda: |-
+          if (x >= 65530) return NAN;
+          return x;
+
+binary_sensor:
+  # On while the inverter has answered within the last six polls, 60 s at
+  # least. Off at night is expected; off by day means wiring or address.
+  - platform: template
+    id: growatt_link
+    name: ${growatt_link_name}
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: |-
+      uint32_t limit = std::max<uint32_t>(60000, 6 * id(growatt_inverter).get_update_interval());
+      return id(growatt_last_rx_ms) != 0 && (millis() - id(growatt_last_rx_ms)) < limit;
+
+text_sensor:
+  - platform: template
+    id: growatt_status
+    name: ${growatt_status_name}
+    icon: mdi:solar-power-variant
+
+# ---- test tools (growatt_test_tools) ---------------------------------------
+select:
+  # Holds A/B at a steady level for a multimeter, red probe on A, black on B,
+  # with nothing connected to A and B. Expected readings: testing.md.
+  #   Send 1: transmitter on, DI high -> about +3 V
+  #   Send 0: transmitter on, DI low  -> about -3 V
+  #   Idle:   transmitter off         -> +0.2 V or more
+  # Polling stops during the test. "Off", a restart or 10 minutes end it.
+  - platform: template
+    id: growatt_bus_test
+    name: ${growatt_bus_test_name}
+    icon: mdi:test-tube
+    entity_category: config
+    internal: ${ (not growatt_test_tools) if growatt_test_tools is sameas true or growatt_test_tools is sameas false else 'growatt_test_tools must be true or false, unquoted' }
+    optimistic: true
+    options: ["Off", "Send 1", "Send 0", "Idle"]
+    initial_option: "Off"
+    on_value:
+      - lambda: |-
+          static bool testing = false;
+          const gpio_num_t tx = (gpio_num_t) ${growatt_tx_pin};
+          const gpio_num_t dir = (gpio_num_t) ${growatt_flow_control_pin};
+          if (!${ 'true' if growatt_test_tools else 'false' }) return;
+          if (x == "Off") {
+            if (!testing) return;
+            testing = false;
+            // Receive first, then give both pins back to the UART.
+            gpio_set_level(dir, 0);
+            uart_set_pin((uart_port_t) id(growatt_uart).get_hw_serial_number(), tx,
+                         (gpio_num_t) ${growatt_rx_pin}, dir, UART_PIN_NO_CHANGE);
+            id(growatt_inverter).start_poller();
+            id(growatt_bus_test_timeout).stop();
+            ESP_LOGI("bus_test", "Off, polling again");
+            return;
+          }
+          if (!testing) {
+            testing = true;
+            id(growatt_inverter).stop_poller();
+            for (auto pin : {dir, tx}) {
+              gpio_reset_pin(pin);
+              // Output that can be read back, for the log line below.
+              gpio_set_direction(pin, GPIO_MODE_INPUT_OUTPUT);
+            }
+          }
+          gpio_set_level(tx, x == "Send 0" ? 0 : 1);
+          gpio_set_level(dir, x == "Idle" ? 0 : 1);
+          id(growatt_bus_test_timeout).execute();
+          ESP_LOGI("bus_test", "%s: DI pin reads %d, DE/RE pin reads %d", x.c_str(),
+                   gpio_get_level(tx), gpio_get_level(dir));
+
+switch:
+  # Hex dump of every Modbus frame to the log, both directions. Off after
+  # every boot so it can't be left flooding the log. Needs logger level INFO
+  # or lower.
+  - platform: template
+    id: growatt_modbus_log
+    name: ${growatt_modbus_log_name}
+    icon: mdi:console
+    entity_category: config
+    internal: ${ not growatt_test_tools }
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+  # Off: the dump reads input registers (04). On: holding registers (03).
+  - platform: template
+    id: growatt_dump_holding
+    name: ${growatt_dump_holding_name}
+    entity_category: config
+    internal: ${ not growatt_test_tools }
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+# Reads 45 registers from "Dump start". The answer only shows in the log, with
+# "Modbus log" on. Can collide with the poll: press again if there's none.
+number:
+  - platform: template
+    id: growatt_dump_start
+    name: ${growatt_dump_start_name}
+    entity_category: config
+    internal: ${ not growatt_test_tools }
+    optimistic: true
+    min_value: 0
+    max_value: 65491
+    step: 1
+    initial_value: 0
+    mode: box
+
+button:
+  - platform: template
+    id: growatt_dump
+    name: ${growatt_dump_name}
+    entity_category: config
+    internal: ${ not growatt_test_tools }
+    on_press:
+      - lambda: |-
+          if (!${ 'true' if growatt_test_tools else 'false' }) return;
+          int n = (int) id(growatt_dump_start).state;
+          uint8_t f[8] = {${growatt_address}, (uint8_t) (id(growatt_dump_holding).state ? 3 : 4),
+                          (uint8_t) (n >> 8), (uint8_t) (n & 0xFF), 0, 45, 0, 0};
+          uint16_t c = 0xFFFF;
+          for (int i = 0; i < 6; i++) {
+            c ^= f[i];
+            for (int k = 0; k < 8; k++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+          }
+          f[6] = c & 0xFF;
+          f[7] = c >> 8;
+          id(growatt_uart).write_array(f, 8);
+          id(growatt_uart).flush();

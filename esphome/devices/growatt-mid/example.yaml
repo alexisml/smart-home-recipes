@@ -1,0 +1,74 @@
+# ==========================================================================
+# Example: ESP32 + RS485 transceiver on a Growatt MID inverter
+#
+# HOW TO USE
+#
+# 1. Wire the ESP32 and the transceiver (hardware.md). Connect nothing to A
+#    and B yet.
+# 2. Create a new ESPHome device, replace its YAML with this file, and make
+#    sure `secrets.yaml` has `wifi_ssid` and `wifi_password`.
+# 3. Edit the substitutions below. Feature flags are unquoted true / false.
+# 4. Flash it over USB the first time. Later changes go over Wi-Fi.
+# 5. Test the transceiver with a multimeter (testing.md). Only then connect
+#    the inverter.
+# 6. When it all works, set `growatt_test_tools: false` and flash again.
+#
+# Full docs: https://github.com/alexisml/smart-home-recipes/tree/main/esphome/devices/growatt-mid
+# ==========================================================================
+
+substitutions:
+  name: solar-inverter
+  friendly_name: Solar Inverter
+
+  growatt_address: "1"        # shown on the inverter's display
+  growatt_grid_type: wye      # wye (with neutral) or delta (3 wires)
+  growatt_pv_inputs: 3        # 2 or 3
+  growatt_max_kw: "20"        # inverter size plus some margin
+
+  growatt_tx_pin: "17"            # to DI
+  growatt_rx_pin: "16"            # from RO, 3.3 V at most
+  growatt_flow_control_pin: "4"   # to DE and RE together
+
+  # Bus test, Modbus log and register dump. Turn off when it all works.
+  growatt_test_tools: true
+
+  # Optional: rename any entity, e.g. for a non-English Home Assistant.
+  # growatt_ac_power_name: Potencia CA
+  # growatt_status_no_answer: Sin respuesta
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+
+# INFO or lower, or the Modbus log won't show.
+logger:
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: ${name}
+    password: !secret wifi_password
+
+captive_portal:
+
+api:
+
+ota:
+  - platform: esphome
+
+# Optional: a local page with the entities and the live log, handy for the
+# tests. It has no password, so leave it out on a network you don't trust.
+web_server:
+  version: 3
+
+packages:
+  growatt:
+    url: https://github.com/alexisml/smart-home-recipes
+    ref: main
+    files: [esphome/devices/growatt-mid/growatt-mid.yaml]
+    refresh: 1d   # check GitHub for fixes once a day
