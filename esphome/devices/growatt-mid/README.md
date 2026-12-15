@@ -96,6 +96,23 @@ The inverter turns off, and its RS485 with it. When it stops answering:
 - Inverter status says "No answer" and Inverter link turns off. That's how
   you tell a silent inverter from a real 0 W.
 
+What it looked like on ours, over two evenings and one morning after mostly
+sunny days:
+
+- **Evening:** power reached 0 W, and the inverter kept answering for another
+  10 to 25 minutes before going silent.
+- **Morning:** it started answering about half an hour before producing. For
+  the first 10 minutes it came and went, so Inverter link turned on and off
+  and the status switched between "Waiting" and "No answer". Then it stayed
+  at "Waiting" until the first watts, and "Normal" after that.
+- Energy total held its value all night, and Energy today started again from 0.
+- The ESP32 kept running all night, polling every 4th cycle, and picked the
+  inverter up again by itself.
+- Cutting the cable by day, for comparison: the readings blanked within 2
+  seconds and came back 33 seconds after it was reconnected.
+
+If you build an alert on Inverter link, expect that flicker at dawn.
+
 ### Energy total is guarded
 
 Home Assistant reads any drop in a lifetime counter as a meter reset and
@@ -140,9 +157,7 @@ night handling and the filters run on the device.
 
 - Fault, warning and derating codes: only ever seen at 0.
 - PV insulation: only ever seen as "not measured".
-- A full night. We cut the link by day: the readings blanked within 2
-  seconds and came back 33 seconds after it was restored. A real sunset and
-  sunrise, with the inverter shutting down by itself, not yet.
+- Nights after cloudy or rainy days. The ones above followed mostly sunny days.
 - Phase-to-neutral voltages on a 4-wire service: ours is 3-wire.
 - Boards with automatic direction: they compile, not tested.
 
