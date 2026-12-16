@@ -13,6 +13,15 @@
 #   - An alert when a zone's minutes per pass are longer than the max runtime
 #     (that pass would be cut): an ERROR in the log, a "problem" sensor, and a
 #     Home Assistant notification that clears itself once fixed.
+#   - A daily budget (off by default): "Zone max minutes per day". Each zone
+#     counts its minutes today ("Minutes today", kept across reboots, reset
+#     at local midnight); a zone that has used them is turned straight back
+#     off until the next day, and "Daily budget spent" turns on. A guard
+#     against a runaway automation, not a schedule.
+#   - A timed run: the `water_zone` action (zone, minutes) opens a zone and
+#     the device itself closes it, so the run ends on time even if Home
+#     Assistant goes away. Never longer than the max runtime; the daily
+#     budget applies.
 #
 # Needs the resilience package (common/resilience): the schedule uses its
 # clock and its "HA down for N minutes" counter. The HA notification needs
@@ -26,12 +35,15 @@ substitutions:
   # ---- Defaults -----------------------------------------------------------
   # Starting value of each zone's schedule minutes (0 = skip the zone).
   gadnic_zone_schedule_minutes: "30"
+  # Starting value of "Zone max minutes per day" (0 = no daily budget).
+  gadnic_zone_daily_max_minutes: "0"
 
   # ---- Entity names -------------------------------------------------------
   # Per zone (on each "Zone N" sub-device).
   gadnic_zone_schedule_name: Schedule
   gadnic_last_watering_name: Last watering        # also the controller-wide one
   gadnic_last_duration_name: Last duration
+  gadnic_minutes_today_name: Minutes today
   # Controller.
   gadnic_last_limit_cut_name: Last limit cut
   gadnic_schedule_enabled_name: Schedule enabled
@@ -43,6 +55,8 @@ substitutions:
   gadnic_schedule_pause_name: Schedule pause between zones
   gadnic_schedule_running_name: Schedule running
   gadnic_schedule_over_limit_name: Schedule over limit
+  gadnic_zone_daily_max_name: Zone max minutes per day
+  gadnic_daily_budget_spent_name: Daily budget spent
 
   # ---- Texts --------------------------------------------------------------
   # "Last limit cut" when nothing was cut yet.
@@ -71,12 +85,70 @@ esphome:
             id(last_limit_cut).update();
             id(last_watering).update();
         - script.execute: schedule_check
+        - script.execute: budget_new_day
 
 # Re-check the schedule when HA connects, so its notification reaches HA (at
 # boot HA isn't connected yet).
 api:
   on_client_connected:
     - script.execute: schedule_check
+  # Timed run: open `zone` (1-8) for `minutes`; the device closes it. From
+  # Home Assistant: action esphome.<name>_water_zone. minutes is cut to the
+  # max runtime; a zone with its daily budget spent is refused, and one with
+  # less budget left than asked stops when it runs out. minutes 0 closes the
+  # zone. Turning the zone off any other way cancels the timer.
+  actions:
+    - action: water_zone
+      variables:
+        zone: int
+        minutes: int
+      then:
+        - lambda: |-
+            if (zone < 1 || zone > 8) {
+              ESP_LOGE("water_zone", "No zone %d (1-8)", zone);
+              return;
+            }
+            id(budget_new_day).execute();  // just after midnight: count from 0
+            switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
+            uint32_t used[] = {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)};
+            switch_::Switch *sw = z[zone - 1];
+            if (minutes <= 0) {
+              ESP_LOGI("water_zone", "Zone %d: 0 min, turning off", zone);
+              sw->turn_off();
+              return;
+            }
+            float max_runtime = id(zone_max_runtime).state;
+            int limit = isnan(max_runtime) ? 1 : (int) max_runtime;  // unknown: 1 min
+            if (minutes > limit) {
+              ESP_LOGW("water_zone", "Zone %d: %d min asked, the max runtime is %d min; running %d",
+                       zone, minutes, limit, limit);
+              minutes = limit;
+            }
+            float budget = id(zone_daily_max).state;
+            if (budget > 0) {
+              int left = (int) budget - (int) used[zone - 1];
+              if (left <= 0) {
+                ESP_LOGW("water_zone", "Zone %d: daily budget spent, not opening", zone);
+                return;
+              }
+              if (minutes > left)
+                ESP_LOGW("water_zone", "Zone %d: only %d min of daily budget left; it will stop then",
+                         zone, left);
+            }
+            ESP_LOGI("water_zone", "Zone %d: on for %d min", zone, minutes);
+            sw->turn_on();
+            // turn_on() is synchronous here: a refusal has already turned it off.
+            if (!sw->state) return;
+            switch (zone) {
+              case 1: id(zone_1_timed)->execute(minutes); break;
+              case 2: id(zone_2_timed)->execute(minutes); break;
+              case 3: id(zone_3_timed)->execute(minutes); break;
+              case 4: id(zone_4_timed)->execute(minutes); break;
+              case 5: id(zone_5_timed)->execute(minutes); break;
+              case 6: id(zone_6_timed)->execute(minutes); break;
+              case 7: id(zone_7_timed)->execute(minutes); break;
+              case 8: id(zone_8_timed)->execute(minutes); break;
+            }
 
 switch:
   # Start/stop + status in one entity. ON while a run is going (scheduled or
@@ -121,6 +193,34 @@ number:
   - id: !extend zone_max_runtime
     on_value:
       - script.execute: schedule_check
+  # Daily budget, per zone: the most minutes any one zone may run in a day,
+  # however it's started (HA, water_zone, the web page, the front buttons,
+  # the schedule). 0 = off. Set it to one normal watering plus a margin.
+  # Lowering it below what a running zone has used turns that zone off now.
+  - platform: template
+    id: zone_daily_max
+    name: ${gadnic_zone_daily_max_name}
+    icon: mdi:timer-lock-outline
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1440
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${gadnic_zone_daily_max_minutes}
+    entity_category: config
+    on_value:
+      - lambda: |-
+          if (x <= 0) return;
+          switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
+          uint32_t used[] = {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)};
+          for (int i = 0; i < 8; i++) {
+            if (z[i]->state && used[i] >= x) {
+              ESP_LOGW("budget", "Zone %d: daily budget now spent, turning off", i + 1);
+              z[i]->turn_off();
+            }
+          }
   - platform: template
     id: schedule_every_days
     name: ${gadnic_schedule_every_days_name}
@@ -188,6 +288,28 @@ datetime:
     entity_category: config
 
 script:
+  # New day for the daily budget: once the clock says the local date is later
+  # than the one the counters belong to, every zone's "Minutes today" goes
+  # back to 0. Runs once a minute, at boot and with every metered minute.
+  # Without a valid clock nothing resets: restored counters keep counting
+  # into the old day (fail safe: less water, never more). A clock that goes
+  # back to an earlier day doesn't reset either.
+  - id: budget_new_day
+    mode: queued
+    then:
+      - lambda: |-
+          auto now = id(${gadnic_time_id}).now();
+          if (!now.is_valid()) return;
+          uint32_t day = (uint32_t) now.year * 1000 + now.day_of_year;
+          if (day <= id(budget_day)) return;
+          if (id(budget_day) != 0)
+            ESP_LOGI("budget", "New day: daily budget counters back to 0");
+          id(budget_day) = day;
+          for (uint32_t *u : {&id(zone_1_minutes_today), &id(zone_2_minutes_today), &id(zone_3_minutes_today), &id(zone_4_minutes_today), &id(zone_5_minutes_today), &id(zone_6_minutes_today), &id(zone_7_minutes_today), &id(zone_8_minutes_today)})
+            *u = 0;
+          for (auto *s : {id(zone_1_today), id(zone_2_today), id(zone_3_today), id(zone_4_today), id(zone_5_today), id(zone_6_today), id(zone_7_today), id(zone_8_today)})
+            s->update();
+
   # Checks the schedule against the max runtime whenever a zone's minutes, the
   # passes or the limit change, at boot and when HA connects. The limit is a
   # safety net against a zone running forever, not a cap to plan around, so a
@@ -314,6 +436,20 @@ binary_sensor:
     name: ${gadnic_schedule_over_limit_name}
     device_class: problem
     entity_category: diagnostic
+  # ON when the daily budget is on and some zone has used all of today's
+  # minutes (it turns on as that zone's last allowed minute starts). Off
+  # again at the next day, or when the budget is raised or turned off.
+  - platform: template
+    id: daily_budget_spent
+    name: ${gadnic_daily_budget_spent_name}
+    device_class: problem
+    entity_category: diagnostic
+    lambda: |-
+      float budget = id(zone_daily_max).state;
+      if (isnan(budget) || budget <= 0) return false;
+      for (uint32_t u : {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)})
+        if (u >= budget) return true;
+      return false;
 
 globals:
   # Text of the over-limit notification, empty when the schedule fits.
@@ -328,11 +464,18 @@ globals:
     type: uint32_t
     restore_value: true
     initial_value: "0"
+  # The local date the daily budget counters belong to (year * 1000 + day of
+  # the year); 0 = never set.
+  - id: budget_day
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
 
-# Schedule check, once a minute (a few comparisons).
+# Schedule check and the budget's new day, once a minute (a few comparisons).
 interval:
   - interval: 1min
     then:
+      - script.execute: budget_new_day
       - if:
           condition:
             lambda: |-
