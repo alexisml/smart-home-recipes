@@ -116,9 +116,9 @@ api:
   on_client_connected:
     - script.execute: schedule_check
   # Timed run: open `zone` (1-8) for `minutes`; the device closes it. From
-  # Home Assistant: action esphome.<name>_water_zone. minutes is cut to the
-  # max runtime; a zone with a daily cap spent (its own or the total) is
-  # refused, and one with less left than asked stops when the first cap
+  # Home Assistant: action esphome.<name>_water_zone. A run longer than the
+  # max runtime is ended by it and recorded as a limit cut; a zone with a
+  # daily cap spent (its own or the total) is refused, and one with less left than asked stops when the first cap
   # runs out. minutes 0 closes the zone. Turning the zone off any other way
   # cancels the timer.
   actions:
@@ -168,6 +168,9 @@ api:
             // reaches the MCU. Synchronous: a refused start leaves it off.
             v[zone - 1]->turn_on();
             if (!sw->state) return;
+            // The max runtime (at most 240) ends it long before; this only
+            // keeps minutes * 60000 inside 32 bits.
+            minutes = std::min<int>(minutes, 1440);
             switch (zone) {
               case 1: id(zone_1_timed)->execute(minutes); break;
               case 2: id(zone_2_timed)->execute(minutes); break;
@@ -562,7 +565,7 @@ script:
                       // there isn't recorded as a limit cut, earlier is.
                       uint32_t *end[] = {&id(zone_1_planned_end), &id(zone_2_planned_end), &id(zone_3_planned_end), &id(zone_4_planned_end), &id(zone_5_planned_end), &id(zone_6_planned_end), &id(zone_7_planned_end), &id(zone_8_planned_end)};
                       number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
-                      *end[iteration % 8] = millis() + (uint32_t) (m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state);
+                      if (v[iteration % 8]->state) *end[iteration % 8] = millis() + (uint32_t) (m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state);
                   - delay: !lambda |-
                       number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
                       return m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state;
@@ -688,6 +691,19 @@ globals:
   - id: schedule_alert
     type: std::string
     initial_value: '""'
+  # The one daily-budget test, shared by every zone (start refusal at the
+  # MCU and at the Valve switch, the meter, budget_enforce): true when the
+  # zone has used its cap, or all zones the total cap. "Spent" is used >= cap,
+  # so a zone in its last allowed minute counts as spent (fail safe). A cap of
+  # 0 or unknown (NaN) is off. A global so it's written once, not per zone.
+  - id: budget_spent
+    type: std::function<bool(uint32_t)>
+    initial_value: |-
+      [](uint32_t zone_used) {
+        float zone_cap = id(zone_daily_max).state, total_cap = id(total_daily_max).state;
+        return (zone_cap > 0 && zone_used >= zone_cap) ||
+               (total_cap > 0 && id(total_minutes_today) >= total_cap);
+      }
   - id: limit_cut_zone
     type: int
     restore_value: true

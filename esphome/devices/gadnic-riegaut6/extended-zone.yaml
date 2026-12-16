@@ -35,10 +35,7 @@ switch:
       - if:
           condition:
             lambda: |-
-              return (id(zone_daily_max).state > 0 &&
-                      id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
-                     (id(total_daily_max).state > 0 &&
-                      id(total_minutes_today) >= id(total_daily_max).state);
+              return id(budget_spent)(id(zone_${n}_minutes_today));
           then:
             - logger.log:
                 level: WARN
@@ -84,10 +81,7 @@ switch:
       - if:
           condition:
             lambda: |-
-              return (id(zone_daily_max).state > 0 &&
-                      id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
-                     (id(total_daily_max).state > 0 &&
-                      id(total_minutes_today) >= id(total_daily_max).state);
+              return id(budget_spent)(id(zone_${n}_minutes_today));
           then:
             - logger.log:
                 level: WARN
@@ -106,15 +100,14 @@ script:
     then:
       - lambda: |-
           uint32_t due = id(zone_${n}_planned_end);
-          if (due != 0 && (int32_t) (millis() - due) >= -2000) return;
+          if (due != 0 && abs((int32_t) (millis() - due)) <= 2000) return;
           id(limit_cut_zone) = ${n};
           auto t = id(${gadnic_time_id}).now();
           id(limit_cut_time) = t.is_valid() ? t.timestamp : 0;
           id(last_limit_cut).update();
 
   # Closes the zone through zone_${n}_cut if it's on and its daily budget
-  # (its own cap or the total) is spent. "Spent" is used >= cap: a zone in
-  # its last allowed minute has used all of it (fail safe). Run by the meter
+  # (its own cap or the total) is spent (see budget_spent). Run by the meter
   # each minute and by budget_enforce when a cap changes.
   - id: zone_${n}_enforce
     then:
@@ -123,10 +116,7 @@ script:
             and:
               - switch.is_on: zone_${n}
               - lambda: |-
-                  return (id(zone_daily_max).state > 0 &&
-                          id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
-                         (id(total_daily_max).state > 0 &&
-                          id(total_minutes_today) >= id(total_daily_max).state);
+                  return id(budget_spent)(id(zone_${n}_minutes_today));
           then:
             - script.execute:
                 id: zone_${n}_cut
