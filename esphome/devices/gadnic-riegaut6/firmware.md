@@ -8,7 +8,7 @@ The core package, [`gadnic-riegaut6.yaml`](gadnic-riegaut6.yaml), has
 the [Wi-Fi fix](#wi-fi-the-network-drop-and-its-fix), the 8 zones, a settable
 time limit per zone, all zones off at boot, "one zone at a time" and a
 "Watering" sensor. [`extended.yaml`](extended.yaml) adds
-[history, a schedule, an alert, a daily budget and a timed run](#extended-package). Your config adds Wi-Fi,
+[history, a schedule, alerts, daily budgets and a timed run](#extended-package). Your config adds Wi-Fi,
 the API, OTA, the web page and the [`resilience`](../../common/resilience/)
 and [`diagnostics`](../../common/diagnostics/) packages, as in
 [`example.yaml`](example.yaml) / [`example-extended.yaml`](example-extended.yaml).
@@ -80,35 +80,81 @@ At boot the MCU answers the heartbeat and reports
   notification names the zones. It clears itself once fixed. The notification
   needs **Allow the device to perform Home Assistant actions** on in the
   device's ESPHome integration options; texts are in `gadnic_alert_*`.
-- **Daily budget** (*compiled, not yet run on the device*). A guard against a
-  runaway automation that keeps restarting a zone: each run passes the max
-  runtime, but together they wouldn't stop. Off until *Zone max minutes per
-  day* is set above 0.
+- **Daily budgets** (*compiled, not yet run on the device*). A guard
+  against a runaway automation that keeps restarting zones: each run passes
+  the max runtime, but together they wouldn't stop. Two caps, each off until
+  set above 0; whichever runs out first stops a zone.
 
   | Entity | Default | What it does |
   |---|---|---|
-  | *Zone max minutes per day* | `gadnic_zone_daily_max_minutes` (0 = off) | The most minutes any one zone may run in a day, however it's started (HA, `water_zone`, the web page, the front buttons, the schedule). Set it to one normal watering plus a margin. Lowering it below what a running zone has used turns that zone off at once. |
-  | *Minutes today* (per zone) | — | Minutes that zone has used today. Counted with the budget off too. |
-  | *Daily budget spent* | — | `device_class: problem`. On while the budget is on and some zone has used all of today's minutes. |
+  | *Zone max minutes per day* | `gadnic_zone_daily_max_minutes` (0 = off) | The most minutes any one zone may run in a day, however it's started (HA, `water_zone`, the web page, the front buttons, the schedule). Set it to one normal watering of your longest zone plus a margin. |
+  | *Total max minutes per day* | `gadnic_total_daily_max_minutes` (0 = off) | The most minutes of watering in a day over all zones together. Set it to a normal day's watering of all zones plus a margin. |
+  | *Minutes today* (per zone) / *Total minutes today* | — | Minutes used today, per zone and in total. Counted with the caps off too. |
+  | *Zone daily budget spent* | — | `device_class: problem`. On while some zone has used its own cap. |
+  | *Total daily budget spent* | — | `device_class: problem`. On while the total cap is used up: every zone stays closed until the next day. |
+
+  Two sensors rather than one with a reason, so an automation or a dashboard
+  can tell "one zone is done for today" from "everything is done for today"
+  without parsing text.
 
   How it counts:
-  - **Every started minute counts**, charged as it starts, so a run of 1 s
-    costs a minute and a 10-minute run costs 10. A reboot or power cut can't
-    hide a minute already started: the count can be up to a minute high,
-    never low.
+  - **Every started minute counts**, to the zone and to the total: the first
+    as the zone opens, each next one 2 s into it. A run of 1 s costs a
+    minute, a run of exactly 10 minutes costs 10 (the 2 s let it close
+    first), 10 min 30 s costs 11. A reboot or power cut can't hide a minute
+    already started: the count can be up to a minute high, never low.
   - **A spent zone is turned straight back off** when anything turns it on
-    (its `on_turn_on`), and a running zone is turned off when its minutes run
-    out. With *One zone at a time* on, the other zones were already turned off
-    by that attempt.
+    (its `on_turn_on`), and a running zone is turned off when its cap runs
+    out. Lowering either cap below what's been used turns the affected zones
+    off at once. With *One zone at a time* on, the other zones were already
+    turned off by that attempt.
   - **Reboots:** the counters are kept across reboots (written to flash at
     most once a minute, only while a zone runs).
-  - **Midnight:** the counters go back to 0 within a minute of local midnight.
-    A run that crosses midnight is split: the minutes after midnight count for
-    the new day. The max runtime still caps that run.
+  - **Midnight:** the counters go back to 0 within a minute of local midnight
+    (or at the first zone start after it). A run that crosses midnight is
+    split: the minutes after midnight count for the new day. The max runtime
+    still caps that run.
   - **No clock:** without a valid time (no NTP and no Home Assistant since
     boot) nothing resets, so the counters keep counting into the day they
     belong to: less water, never more. A clock that jumps back to an earlier
     day doesn't reset them either.
+
+  **Does the total cap add anything?** The max runtime limits one run; the
+  per-zone cap limits how many runs a zone gets in a day, so with N zones
+  wired a runaway automation can water for at most N × the per-zone cap.
+  The total cap lowers that to its own value. That's worth it when:
+  - many zones are wired (8 × a per-zone cap is a lot of water), or
+  - the zones need very different times: the per-zone cap must fit the
+    longest zone, so a short zone could run that long too; the total cap
+    keeps the day near what you actually water, or
+  - the water source is shared and limited (one tank, one pump), so the
+    day's sum is what matters.
+
+  With two zones and similar times it adds little: the worst case drops from
+  2 × the per-zone cap to the total cap. It also has a cost: a long extra run
+  by hand on one zone can use up the total and leave the other zone dry that
+  day. Leave it at 0 if that trade isn't worth it.
+- **Settings conflict** (*compiled, not yet run on the device*). *Settings
+  conflict* (`device_class: problem`) turns on, and *Settings conflict
+  reason* says why, when these values contradict each other:
+
+  | Condition | Why it's flagged |
+  |---|---|
+  | Total cap > 0, per-zone cap > 0, and the total cap is below the per-zone cap | No zone can ever reach its own cap. |
+  | Max runtime longer than the per-zone cap (when on) | A single run gets cut by the cap, not by the max runtime. |
+  | Max runtime longer than the total cap (when on) | Same, for the total. |
+  | *Schedule enabled* on, and a zone's schedule minutes, as charged (passes × each pass rounded up to a whole minute, each pass cut at the max runtime), exceed the per-zone cap | That zone's scheduled watering will be cut short. |
+  | *Schedule enabled* on, and the whole schedule run, as charged, exceeds the total cap | The last zones of the run will be cut or skipped. |
+
+  The schedule checks apply both to the normal schedule and to the "only if
+  HA is away" backup: it's the same run. They don't know about watering
+  from elsewhere the same day, which shares the caps. It only warns: it
+  never changes a setting or blocks watering. Checked at boot and whenever
+  the max runtime, a cap, a zone's schedule minutes, the passes or *Schedule
+  enabled* change. A pass longer than the max runtime has its own alert
+  (*Schedule over limit*, above). The reason lines are printf texts in
+  `gadnic_conflict_*`; keep them short (Home Assistant cuts a text at 255
+  characters).
 - **Timed run** (*compiled, not yet run on the device*). The `water_zone`
   action opens a zone and the device itself closes it, so the run ends on time
   even if Home Assistant restarts or goes away mid-run. In Home Assistant it's
@@ -122,8 +168,8 @@ At boot the MCU answers the heartbeat and reports
   ```
 
   - `minutes` is cut to *Zone max runtime* (logged as a warning).
-  - A zone with its daily budget spent isn't opened; one with less budget left
-    than asked opens and stops when the budget runs out.
+  - A zone with a cap spent (its own or the total) isn't opened; one with
+    less left than asked opens and stops when the first cap runs out.
   - If the zone is already on, the timer starts now, but the max runtime
     still counts from when the zone first turned on.
   - Turning the zone off any other way cancels the timer, so a later plain

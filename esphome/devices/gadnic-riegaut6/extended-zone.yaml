@@ -17,15 +17,18 @@ esphome:
 switch:
   - id: !extend zone_${n}
     on_turn_on:
-      # Daily budget: a zone that has used its minutes for today is turned
-      # straight back off, however it was started. Otherwise the meter starts
-      # counting its minutes. A new day is checked first (just after midnight).
+      # Daily budget: a zone that has used its minutes for today, or any zone
+      # once the total is used, is turned straight back off, however it was
+      # started. Otherwise the meter starts counting its minutes. A new day
+      # is checked first (just after midnight).
       - script.execute: budget_new_day
       - if:
           condition:
             lambda: |-
-              return id(zone_daily_max).state > 0 &&
-                     id(zone_${n}_minutes_today) >= id(zone_daily_max).state;
+              return (id(zone_daily_max).state > 0 &&
+                      id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
+                     (id(total_daily_max).state > 0 &&
+                      id(total_minutes_today) >= id(total_daily_max).state);
           then:
             - logger.log:
                 level: WARN
@@ -62,14 +65,19 @@ script:
           id(limit_cut_time) = t.is_valid() ? t.timestamp : 0;
           id(last_limit_cut).update();
 
-  # Daily budget meter, running while the zone is on. Each minute is charged
-  # when it starts, so a reboot or a power cut can't hide a started minute
-  # (it may over-count by up to a minute, never under-count). The zone is
-  # turned off once today's minutes reach "Zone max minutes per day", which
-  # can also cut a run short.
+  # Daily budget meter, running while the zone is on. Each started minute is
+  # charged to the zone and to the total: the first as the zone opens, each
+  # next one 2 s into it. The 2 s let a run of exactly N minutes (water_zone,
+  # the schedule) close before an N+1th minute is charged; a reboot or power
+  # cut still can't hide a started minute, so the count may run up to a
+  # minute high, never low. The zone is turned off once its own cap or the
+  # total cap is used up, which can also cut a run short.
   - id: zone_${n}_meter
     mode: restart
     then:
+      - lambda: |-
+          id(zone_${n}_run_t0) = millis();
+          id(zone_${n}_run_charged) = 0;
       - while:
           condition:
             switch.is_on: zone_${n}
@@ -78,8 +86,10 @@ script:
             - if:
                 condition:
                   lambda: |-
-                    return id(zone_daily_max).state > 0 &&
-                           id(zone_${n}_minutes_today) >= id(zone_daily_max).state;
+                    return (id(zone_daily_max).state > 0 &&
+                            id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
+                           (id(total_daily_max).state > 0 &&
+                            id(total_minutes_today) >= id(total_daily_max).state);
                 then:
                   - logger.log:
                       level: WARN
@@ -87,9 +97,22 @@ script:
                   - switch.turn_off: zone_${n}
                 else:
                   - lambda: |-
-                      id(zone_${n}_minutes_today) += 1;
-                      id(zone_${n}_today).update();
-                  - delay: 60s
+                      // Minutes started so far: 1 at once, then one more 2 s
+                      // into each next minute.
+                      uint32_t e = millis() - id(zone_${n}_run_t0);
+                      uint32_t due = 1 + (e > 2000 ? (e - 2000) / 60000 : 0);
+                      if (id(zone_${n}_run_charged) < due) {
+                        id(zone_${n}_run_charged) += 1;
+                        id(zone_${n}_minutes_today) += 1;
+                        id(total_minutes_today) += 1;
+                        id(zone_${n}_today).update();
+                        id(total_today).update();
+                      }
+                  # Until the next minute is due (0 if one is still owed).
+                  - delay: !lambda |-
+                      uint32_t e = millis() - id(zone_${n}_run_t0);
+                      uint32_t next = id(zone_${n}_run_charged) * 60000 + 2000;
+                      return next > e ? next - e : 0;
 
   # Timed run from the water_zone action: the device closes the zone after
   # `minutes`, whatever happens to Home Assistant. The max runtime and the
@@ -127,6 +150,13 @@ globals:
   - id: zone_${n}_minutes_today
     type: uint32_t
     restore_value: true
+    initial_value: "0"
+  # The meter's current run: when it started (millis) and minutes charged.
+  - id: zone_${n}_run_t0
+    type: uint32_t
+    initial_value: "0"
+  - id: zone_${n}_run_charged
+    type: uint32_t
     initial_value: "0"
 
 # This zone's minutes per schedule run, split evenly over the passes.
@@ -171,7 +201,7 @@ sensor:
     update_interval: never
     lambda: |-
       return id(zone_${n}_last_start) ? (float) id(zone_${n}_last_minutes) : NAN;
-  # Minutes charged today against the daily budget (counted with the budget
+  # Minutes charged today against the daily budget (counted with the caps
   # off too). Every started minute counts.
   - platform: template
     id: zone_${n}_today

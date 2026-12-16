@@ -11,7 +11,7 @@ Two packages, pick one:
 | Package | Example | What you get |
 |---|---|---|
 | **Core**: [`gadnic-riegaut6.yaml`](gadnic-riegaut6.yaml) | [`example.yaml`](example.yaml) | 8 zones (each its own sub-device in Home Assistant), zone max runtime, all zones off at boot, one zone at a time, a "Watering" sensor |
-| **Extended**: [`extended.yaml`](extended.yaml) | [`example-extended.yaml`](example-extended.yaml) | All of the core, plus history (last watering, last duration, last limit cut), a lean on-device schedule (*experimental*), an over-limit alert in Home Assistant, a daily budget per zone and a timed-run action (`water_zone`) |
+| **Extended**: [`extended.yaml`](extended.yaml) | [`example-extended.yaml`](example-extended.yaml) | All of the core, plus history (last watering, last duration, last limit cut), a lean on-device schedule (*experimental*), an over-limit alert in Home Assistant, daily caps per zone and in total with a settings-conflict warning, and a timed-run action (`water_zone`) |
 
 The extended package loads the core by itself, so a config uses one or the
 other.
