@@ -13,11 +13,16 @@
 #   - An alert when a zone's minutes per pass are longer than the max runtime
 #     (that pass would be cut): an ERROR in the log, a "problem" sensor, and a
 #     Home Assistant notification that clears itself once fixed.
-#   - A daily budget (off by default): "Zone max minutes per day". Each zone
-#     counts its minutes today ("Minutes today", kept across reboots, reset
-#     at local midnight); a zone that has used them is turned straight back
-#     off until the next day, and "Daily budget spent" turns on. A guard
-#     against a runaway automation, not a schedule.
+#   - Daily budgets (off by default): "Zone max minutes per day" for each
+#     zone and "Total max minutes per day" for all zones together. Minutes
+#     are counted per zone and in total ("Minutes today", "Total minutes
+#     today"; kept across reboots, reset at local midnight). Once a cap is
+#     used up, any zone it covers is turned straight back off until the next
+#     day, and "Zone daily budget spent" / "Total daily budget spent" turns
+#     on. A guard against a runaway automation, not a schedule.
+#   - A settings check: "Settings conflict" (problem) and "Settings conflict
+#     reason" when the max runtime, the daily caps and the schedule
+#     contradict each other. It only warns.
 #   - A timed run: the `water_zone` action (zone, minutes) opens a zone and
 #     the device itself closes it, so the run ends on time even if Home
 #     Assistant goes away. Never longer than the max runtime; the daily
@@ -35,8 +40,10 @@ substitutions:
   # ---- Defaults -----------------------------------------------------------
   # Starting value of each zone's schedule minutes (0 = skip the zone).
   gadnic_zone_schedule_minutes: "30"
-  # Starting value of "Zone max minutes per day" (0 = no daily budget).
+  # Starting values of "Zone max minutes per day" and "Total max minutes per
+  # day" (0 = that cap is off).
   gadnic_zone_daily_max_minutes: "0"
+  gadnic_total_daily_max_minutes: "0"
 
   # ---- Entity names -------------------------------------------------------
   # Per zone (on each "Zone N" sub-device).
@@ -56,7 +63,12 @@ substitutions:
   gadnic_schedule_running_name: Schedule running
   gadnic_schedule_over_limit_name: Schedule over limit
   gadnic_zone_daily_max_name: Zone max minutes per day
-  gadnic_daily_budget_spent_name: Daily budget spent
+  gadnic_total_daily_max_name: Total max minutes per day
+  gadnic_total_minutes_today_name: Total minutes today
+  gadnic_zone_budget_spent_name: Zone daily budget spent
+  gadnic_total_budget_spent_name: Total daily budget spent
+  gadnic_settings_conflict_name: Settings conflict
+  gadnic_settings_conflict_reason_name: Settings conflict reason
 
   # ---- Texts --------------------------------------------------------------
   # "Last limit cut" when nothing was cut yet.
@@ -65,6 +77,13 @@ substitutions:
   gadnic_alert_title: the schedule is over the zone limit
   gadnic_alert_line: "Zone %d: %.0f min per pass, the limit is %.0f min."
   gadnic_alert_footer: That pass will be cut at the limit. Lower the minutes, add passes or raise the zone max runtime.
+  # "Settings conflict reason" lines (printf, joined with "; "). Keep them
+  # short: Home Assistant cuts a text state at 255 characters.
+  gadnic_conflict_total_below_zone: "total cap %d min < zone cap %d min"
+  gadnic_conflict_runtime_over_zone: "max runtime %d min > zone cap %d min"
+  gadnic_conflict_runtime_over_total: "max runtime %d min > total cap %d min"
+  gadnic_conflict_schedule_over_zone: "schedule zone %d: %d min > zone cap %d min"
+  gadnic_conflict_schedule_over_total: "schedule: %d min > total cap %d min"
 
 packages:
   core: !include gadnic-riegaut6.yaml
@@ -86,6 +105,7 @@ esphome:
             id(last_watering).update();
         - script.execute: schedule_check
         - script.execute: budget_new_day
+        - lambda: id(total_today).update();
 
 # Re-check the schedule when HA connects, so its notification reaches HA (at
 # boot HA isn't connected yet).
@@ -94,9 +114,10 @@ api:
     - script.execute: schedule_check
   # Timed run: open `zone` (1-8) for `minutes`; the device closes it. From
   # Home Assistant: action esphome.<name>_water_zone. minutes is cut to the
-  # max runtime; a zone with its daily budget spent is refused, and one with
-  # less budget left than asked stops when it runs out. minutes 0 closes the
-  # zone. Turning the zone off any other way cancels the timer.
+  # max runtime; a zone with a daily cap spent (its own or the total) is
+  # refused, and one with less left than asked stops when the first cap
+  # runs out. minutes 0 closes the zone. Turning the zone off any other way
+  # cancels the timer.
   actions:
     - action: water_zone
       variables:
@@ -124,17 +145,19 @@ api:
                        zone, minutes, limit, limit);
               minutes = limit;
             }
-            float budget = id(zone_daily_max).state;
-            if (budget > 0) {
-              int left = (int) budget - (int) used[zone - 1];
-              if (left <= 0) {
-                ESP_LOGW("water_zone", "Zone %d: daily budget spent, not opening", zone);
-                return;
-              }
-              if (minutes > left)
-                ESP_LOGW("water_zone", "Zone %d: only %d min of daily budget left; it will stop then",
-                         zone, left);
+            // Minutes left today: the smaller of the zone's and the total's.
+            int left = INT_MAX;
+            float zone_cap = id(zone_daily_max).state;
+            if (zone_cap > 0) left = (int) zone_cap - (int) used[zone - 1];
+            float total_cap = id(total_daily_max).state;
+            if (total_cap > 0) left = std::min(left, (int) total_cap - (int) id(total_minutes_today));
+            if (left <= 0) {
+              ESP_LOGW("water_zone", "Zone %d: daily budget spent, not opening", zone);
+              return;
             }
+            if (minutes > left)
+              ESP_LOGW("water_zone", "Zone %d: only %d min of daily budget left; it will stop then",
+                       zone, left);
             ESP_LOGI("water_zone", "Zone %d: on for %d min", zone, minutes);
             sw->turn_on();
             // turn_on() is synchronous here: a refusal has already turned it off.
@@ -179,6 +202,10 @@ switch:
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
     entity_category: config
+    on_turn_on:
+      - script.execute: settings_check
+    on_turn_off:
+      - script.execute: settings_check
   # On (default): a backup, it only runs when HA has been gone for "HA away"
   # hours. Off: it runs on schedule regardless (the normal schedule).
   - platform: template
@@ -211,16 +238,27 @@ number:
     initial_value: ${gadnic_zone_daily_max_minutes}
     entity_category: config
     on_value:
-      - lambda: |-
-          if (x <= 0) return;
-          switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
-          uint32_t used[] = {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)};
-          for (int i = 0; i < 8; i++) {
-            if (z[i]->state && used[i] >= x) {
-              ESP_LOGW("budget", "Zone %d: daily budget now spent, turning off", i + 1);
-              z[i]->turn_off();
-            }
-          }
+      - script.execute: budget_enforce
+      - script.execute: settings_check
+  # Daily budget, all zones together: the most minutes of watering in a day,
+  # whichever zones. 0 = off. Same rules as the per-zone cap; whichever cap
+  # runs out first stops the zone.
+  - platform: template
+    id: total_daily_max
+    name: ${gadnic_total_daily_max_name}
+    icon: mdi:timer-lock
+    unit_of_measurement: min
+    min_value: 0
+    max_value: 1440
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${gadnic_total_daily_max_minutes}
+    entity_category: config
+    on_value:
+      - script.execute: budget_enforce
+      - script.execute: settings_check
   - platform: template
     id: schedule_every_days
     name: ${gadnic_schedule_every_days_name}
@@ -307,8 +345,92 @@ script:
           id(budget_day) = day;
           for (uint32_t *u : {&id(zone_1_minutes_today), &id(zone_2_minutes_today), &id(zone_3_minutes_today), &id(zone_4_minutes_today), &id(zone_5_minutes_today), &id(zone_6_minutes_today), &id(zone_7_minutes_today), &id(zone_8_minutes_today)})
             *u = 0;
+          id(total_minutes_today) = 0;
           for (auto *s : {id(zone_1_today), id(zone_2_today), id(zone_3_today), id(zone_4_today), id(zone_5_today), id(zone_6_today), id(zone_7_today), id(zone_8_today)})
             s->update();
+          id(total_today).update();
+
+  # Turns off every running zone whose budget (its own or the total) is
+  # spent. Run when either cap changes, so lowering one acts at once.
+  - id: budget_enforce
+    mode: queued
+    then:
+      - lambda: |-
+          switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
+          uint32_t used[] = {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)};
+          float zone_cap = id(zone_daily_max).state;
+          float total_cap = id(total_daily_max).state;
+          bool total_spent = total_cap > 0 && id(total_minutes_today) >= total_cap;
+          for (int i = 0; i < 8; i++) {
+            if (z[i]->state && (total_spent || (zone_cap > 0 && used[i] >= zone_cap))) {
+              ESP_LOGW("budget", "Zone %d: daily budget now spent, turning off", i + 1);
+              z[i]->turn_off();
+            }
+          }
+
+  # Settings check: warns when the max runtime, the daily caps and the
+  # schedule contradict each other. Never changes a setting or blocks
+  # watering. Run at boot and whenever one of those values changes.
+  # Charged minutes follow the meter: each started minute counts, so a pass
+  # of 7.5 min costs 8.
+  - id: settings_check
+    mode: queued
+    then:
+      - lambda: |-
+          float runtime = id(zone_max_runtime).state;
+          float zone_cap = id(zone_daily_max).state;
+          float total_cap = id(total_daily_max).state;
+          float passes = id(schedule_passes).state;
+          if (isnan(runtime) || isnan(zone_cap) || isnan(total_cap) || isnan(passes) || passes < 1) return;
+          int r = (int) runtime, zc = (int) zone_cap, tc = (int) total_cap, p = (int) passes;
+          std::string reason;
+          char line[96];
+          auto add = [&](const char *s) {
+            if (!reason.empty()) reason += "; ";
+            reason += s;
+          };
+          if (tc > 0 && zc > 0 && tc < zc) {
+            snprintf(line, sizeof(line), "${gadnic_conflict_total_below_zone}", tc, zc);
+            add(line);
+          }
+          if (zc > 0 && r > zc) {
+            snprintf(line, sizeof(line), "${gadnic_conflict_runtime_over_zone}", r, zc);
+            add(line);
+          }
+          if (tc > 0 && r > tc) {
+            snprintf(line, sizeof(line), "${gadnic_conflict_runtime_over_total}", r, tc);
+            add(line);
+          }
+          // The schedule only counts while it's enabled (as the normal
+          // schedule or as the HA-away backup: same run either way).
+          if (id(schedule_enabled).state) {
+            number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
+            int run_total = 0;
+            for (int i = 0; i < 8; i++) {
+              float mins = m[i]->state;
+              if (isnan(mins) || mins <= 0) continue;
+              // Per pass: started minutes, cut at the max runtime.
+              int per_pass = std::min((int) ceilf(mins / p), r);
+              int charged = per_pass * p;
+              run_total += charged;
+              if (zc > 0 && charged > zc) {
+                snprintf(line, sizeof(line), "${gadnic_conflict_schedule_over_zone}", i + 1, charged, zc);
+                add(line);
+              }
+            }
+            if (tc > 0 && run_total > tc) {
+              snprintf(line, sizeof(line), "${gadnic_conflict_schedule_over_total}", run_total, tc);
+              add(line);
+            }
+          }
+          if (reason.size() > 250) reason = reason.substr(0, 247) + "...";
+          bool bad = !reason.empty();
+          if (bad) ESP_LOGW("settings", "Settings conflict: %s", reason.c_str());
+          if (!id(settings_conflict).has_state() || id(settings_conflict).state != bad)
+            id(settings_conflict).publish_state(bad);
+          std::string text = bad ? reason : std::string("${gadnic_text_none}");
+          if (!id(settings_conflict_reason).has_state() || id(settings_conflict_reason).state != text)
+            id(settings_conflict_reason).publish_state(text);
 
   # Checks the schedule against the max runtime whenever a zone's minutes, the
   # passes or the limit change, at boot and when HA connects. The limit is a
@@ -317,6 +439,7 @@ script:
   - id: schedule_check
     mode: queued
     then:
+      - script.execute: settings_check
       - lambda: |-
           number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
           float passes = id(schedule_passes).state;
@@ -396,6 +519,17 @@ script:
                   - delay: !lambda "return id(schedule_pause).state * 60 * 1000;"
 
 sensor:
+  # Minutes charged today over all zones (counted with the caps off too).
+  - platform: template
+    id: total_today
+    name: ${gadnic_total_minutes_today_name}
+    unit_of_measurement: min
+    accuracy_decimals: 0
+    state_class: total_increasing
+    icon: mdi:timer-sand-complete
+    update_interval: never
+    lambda: |-
+      return (float) id(total_minutes_today);
   # The newest zone start, any zone, whatever started it.
   - platform: template
     id: last_watering
@@ -410,6 +544,13 @@ sensor:
       return last ? (float) last : NAN;
 
 text_sensor:
+  # Why "Settings conflict" is on ("${gadnic_text_none}" when it isn't).
+  - platform: template
+    id: settings_conflict_reason
+    name: ${gadnic_settings_conflict_reason_name}
+    icon: mdi:alert-outline
+    entity_category: diagnostic
+    update_interval: never
   # The last zone stopped by the max runtime, e.g. "Zone 3 29/11 07:30".
   - platform: template
     id: last_limit_cut
@@ -436,20 +577,36 @@ binary_sensor:
     name: ${gadnic_schedule_over_limit_name}
     device_class: problem
     entity_category: diagnostic
-  # ON when the daily budget is on and some zone has used all of today's
+  # ON when the per-zone cap is on and some zone has used all of today's
   # minutes (it turns on as that zone's last allowed minute starts). Off
-  # again at the next day, or when the budget is raised or turned off.
+  # again at the next day, or when the cap is raised or turned off.
   - platform: template
-    id: daily_budget_spent
-    name: ${gadnic_daily_budget_spent_name}
+    id: zone_budget_spent
+    name: ${gadnic_zone_budget_spent_name}
     device_class: problem
     entity_category: diagnostic
     lambda: |-
-      float budget = id(zone_daily_max).state;
-      if (isnan(budget) || budget <= 0) return false;
+      float cap = id(zone_daily_max).state;
+      if (isnan(cap) || cap <= 0) return false;
       for (uint32_t u : {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)})
-        if (u >= budget) return true;
+        if (u >= cap) return true;
       return false;
+  # The same for the total cap: every zone is closed until the next day.
+  - platform: template
+    id: total_budget_spent
+    name: ${gadnic_total_budget_spent_name}
+    device_class: problem
+    entity_category: diagnostic
+    lambda: |-
+      float cap = id(total_daily_max).state;
+      return !isnan(cap) && cap > 0 && id(total_minutes_today) >= cap;
+  # ON while the settings contradict each other; the reason is in "Settings
+  # conflict reason". Set by settings_check.
+  - platform: template
+    id: settings_conflict
+    name: ${gadnic_settings_conflict_name}
+    device_class: problem
+    entity_category: diagnostic
 
 globals:
   # Text of the over-limit notification, empty when the schedule fits.
@@ -461,6 +618,12 @@ globals:
     restore_value: true
     initial_value: "0"
   - id: limit_cut_time
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
+  # Minutes charged today over all zones, for the total cap. Restored and
+  # reset like the per-zone counters.
+  - id: total_minutes_today
     type: uint32_t
     restore_value: true
     initial_value: "0"
