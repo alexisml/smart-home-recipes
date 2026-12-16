@@ -175,8 +175,6 @@ At boot the MCU answers the heartbeat and reports
   | Condition | Why it's flagged |
   |---|---|
   | Total cap > 0, per-zone cap > 0, and the total cap is below the per-zone cap | No zone can ever reach its own cap. |
-  | Max runtime longer than the per-zone cap (when on) | A single run gets cut by the cap, not by the max runtime. |
-  | Max runtime longer than the total cap (when on) | Same, for the total. |
   | *Schedule enabled* on, and a zone's schedule minutes, as charged (passes × each pass rounded up to a whole minute, each pass cut at the max runtime), exceed the per-zone cap | That zone's scheduled watering will be cut short. |
   | *Schedule enabled* on, and the whole schedule run, as charged, exceeds the total cap | The last zones of the run will be cut or skipped. |
 
@@ -185,7 +183,9 @@ At boot the MCU answers the heartbeat and reports
   from elsewhere the same day, which shares the caps. It only warns: it
   never changes a setting or blocks watering. Checked at boot and whenever
   the max runtime, a cap, a zone's schedule minutes, the passes or *Schedule
-  enabled* change. A pass longer than the max runtime has its own alert
+  enabled* change. A max runtime longer than a cap isn't flagged: the max
+  runtime is a per-run safety net, normally longer than a day's cap, and the
+  cap just ends that run first. A pass longer than the max runtime has its own alert
   (*Schedule over limit*, above). The reason lines are printf texts in
   `gadnic_conflict_*`; keep them short (Home Assistant cuts a text at 255
   characters).
