@@ -13,6 +13,9 @@
 #   - All zones off whenever this module boots.
 #   - "One zone at a time": turning a zone on turns the others off.
 #   - "Watering": ON while any valve is on.
+#   - Every OFF is checked: if the MCU still reports the valve on a few
+#     seconds later, OFF is sent again, and "Valve not closing" turns on
+#     while it stays open.
 #
 # For history, a schedule and alerts, use extended.yaml instead (it loads
 # this file itself).
@@ -39,6 +42,7 @@ substitutions:
   gadnic_watering_name: Watering
   gadnic_mcu_schedules_name: MCU schedules (raw)
   gadnic_mcu_weather_name: MCU weather
+  gadnic_valve_not_closing_name: Valve not closing
 
 esphome:
   # Without this the CB3S associates and gets its DHCP lease, then stops
@@ -64,6 +68,7 @@ uart:
   baud_rate: 9600
 
 tuya:
+  id: gadnic_tuya
   uart_id: mcu_uart
   time_id: ${gadnic_time_id}
 
@@ -122,6 +127,18 @@ script:
           }
 
 binary_sensor:
+  # ON while a zone that was switched off is still reported on by the MCU
+  # after the OFF was sent again (see zone.yaml, zone_N_close_check). Off
+  # once the MCU reports it closed.
+  - platform: template
+    id: valve_not_closing
+    name: ${gadnic_valve_not_closing_name}
+    device_class: problem
+    icon: mdi:valve-open
+    lambda: |-
+      return id(zone_1_close_failed) || id(zone_2_close_failed) || id(zone_3_close_failed) ||
+             id(zone_4_close_failed) || id(zone_5_close_failed) || id(zone_6_close_failed) ||
+             id(zone_7_close_failed) || id(zone_8_close_failed);
   - platform: template
     id: watering
     name: ${gadnic_watering_name}
