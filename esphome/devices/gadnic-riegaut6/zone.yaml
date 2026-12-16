@@ -45,6 +45,10 @@ switch:
                 id: zones_off_except
                 keep: ${n}
       - script.stop: zone_${n}_close_check
+      # A new run starts clean: "Valve not closing" is about the last OFF.
+      # The next OFF is checked again, so a valve that really won't close
+      # shows up again within about 8 s of it.
+      - lambda: id(zone_${n}_close_failed) = false;
       - script.execute: zone_${n}_limit
     on_turn_off:
       - script.stop: zone_${n}_limit
@@ -103,7 +107,7 @@ globals:
     type: bool
     initial_value: "false"
   # Set when an OFF didn't get through after the retries; cleared when the
-  # MCU reports the zone off.
+  # MCU reports the zone off, or when the zone is turned on again.
   - id: zone_${n}_close_failed
     type: bool
     initial_value: "false"

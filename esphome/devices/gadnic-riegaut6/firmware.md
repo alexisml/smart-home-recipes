@@ -51,7 +51,9 @@ Build it with any recent ESPHome; it was tested with 2026.10.2.
   after any OFF (and twice more), forces the OFF out again if the MCU still
   reports the zone on. If it's still on after that, **Valve not closing**
   (`device_class: problem`) turns on, an ERROR is logged, and OFF is re-sent
-  every 30 s until the MCU reports the zone closed. *Compiled, not yet seen
+  every 30 s until the MCU reports the zone closed. Turning that zone on again
+  clears it; the next OFF is checked afresh, so a valve that really won't
+  close shows up again within about 8 s. *Compiled, not yet seen
   on the device.*
 - **Watering** (`device_class: running`) is on while any valve is on, whatever
   started it.
