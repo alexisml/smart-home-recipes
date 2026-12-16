@@ -30,6 +30,7 @@ switch:
       # is used up is turned straight back off. Otherwise the meter starts
       # counting its minutes. A new day is checked first (just after
       # midnight).
+      - lambda: id(zone_${n}_planned_end) = 0;  // a new run has none yet
       - script.execute: budget_new_day
       - if:
           condition:
@@ -96,15 +97,40 @@ switch:
     turn_off_action:
       - switch.turn_off: zone_${n}
 
-# Appended to the core zone's time limit: remember which zone it cut, and when.
 script:
-  - id: !extend zone_${n}_limit
+  # Appended to the core's zone_${n}_cut, after its OFF, so every limit that
+  # closes the zone (max runtime, daily caps) is recorded in "Last limit
+  # cut". Not a cut: a stop within 2 s of the run's planned end (a water_zone
+  # run or a schedule pass the max runtime ends right on time).
+  - id: !extend zone_${n}_cut
     then:
       - lambda: |-
+          uint32_t due = id(zone_${n}_planned_end);
+          if (due != 0 && (int32_t) (millis() - due) >= -2000) return;
           id(limit_cut_zone) = ${n};
           auto t = id(${gadnic_time_id}).now();
           id(limit_cut_time) = t.is_valid() ? t.timestamp : 0;
           id(last_limit_cut).update();
+
+  # Closes the zone through zone_${n}_cut if it's on and its daily budget
+  # (its own cap or the total) is spent. "Spent" is used >= cap: a zone in
+  # its last allowed minute has used all of it (fail safe). Run by the meter
+  # each minute and by budget_enforce when a cap changes.
+  - id: zone_${n}_enforce
+    then:
+      - if:
+          condition:
+            and:
+              - switch.is_on: zone_${n}
+              - lambda: |-
+                  return (id(zone_daily_max).state > 0 &&
+                          id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
+                         (id(total_daily_max).state > 0 &&
+                          id(total_minutes_today) >= id(total_daily_max).state);
+          then:
+            - script.execute:
+                id: zone_${n}_cut
+                reason: daily budget spent
 
   # Daily budget meter, running while the zone is on. Each started minute is
   # charged to the zone and to the total: the first as the zone opens, each
@@ -125,19 +151,11 @@ script:
             switch.is_on: zone_${n}
           then:
             - script.execute: budget_new_day
+            - script.execute: zone_${n}_enforce
             - if:
                 condition:
-                  lambda: |-
-                    return (id(zone_daily_max).state > 0 &&
-                            id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
-                           (id(total_daily_max).state > 0 &&
-                            id(total_minutes_today) >= id(total_daily_max).state);
+                  switch.is_on: zone_${n}  # not cut by enforce just now
                 then:
-                  - logger.log:
-                      level: WARN
-                      format: "Zone ${n}: daily budget spent, turning off"
-                  - switch.turn_off: zone_${n}
-                else:
                   - lambda: |-
                       // Minutes started so far: 1 at once, then one more 2 s
                       // into each next minute.
@@ -169,14 +187,15 @@ script:
 
   # Timed run from the water_zone action: the device closes the zone after
   # `minutes`, whatever happens to Home Assistant. The max runtime and the
-  # daily budget still apply (water_zone already keeps minutes within the
-  # max runtime). Stopped whenever the zone turns off, so a later plain
-  # turn-on doesn't inherit an old timer.
+  # daily budget still apply, and end it first if shorter (a limit cut).
+  # Stopped whenever the zone turns off, so a later plain turn-on doesn't
+  # inherit an old timer.
   - id: zone_${n}_timed
     mode: restart
     parameters:
       minutes: int
     then:
+      - lambda: id(zone_${n}_planned_end) = millis() + (uint32_t) minutes * 60 * 1000;
       - delay: !lambda "return (uint32_t) minutes * 60 * 1000;"
       - logger.log:
           level: INFO
@@ -204,6 +223,11 @@ globals:
   - id: zone_${n}_minutes_today
     type: uint32_t
     restore_value: true
+    initial_value: "0"
+  # millis() when the run is meant to end (water_zone, a schedule pass), 0
+  # for none: tells a limit cut from a planned stop.
+  - id: zone_${n}_planned_end
+    type: uint32_t
     initial_value: "0"
   # The meter's current run: when it started (millis) and minutes charged.
   - id: zone_${n}_run_t0

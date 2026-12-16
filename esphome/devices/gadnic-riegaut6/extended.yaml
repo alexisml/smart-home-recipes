@@ -142,13 +142,14 @@ api:
               sw->turn_off();
               return;
             }
+            // The timer keeps the minutes asked: a longer run is ended by the
+            // max runtime, and recorded as a limit cut.
             float max_runtime = id(zone_max_runtime).state;
             int limit = isnan(max_runtime) ? 1 : (int) max_runtime;  // unknown: 1 min
-            if (minutes > limit) {
+            int run = std::min<int>(minutes, limit);
+            if (minutes > limit)
               ESP_LOGW("water_zone", "Zone %d: %d min asked, the max runtime is %d min; running %d",
-                       zone, minutes, limit, limit);
-              minutes = limit;
-            }
+                       zone, minutes, limit, run);
             // Minutes left today: the smaller of the zone's and the total's.
             int left = INT_MAX;
             float zone_cap = id(zone_daily_max).state;
@@ -159,10 +160,10 @@ api:
               ESP_LOGW("water_zone", "Zone %d: daily budget spent, not opening", zone);
               return;
             }
-            if (minutes > left)
+            if (run > left)
               ESP_LOGW("water_zone", "Zone %d: only %d min of daily budget left; it will stop then",
                        zone, left);
-            ESP_LOGI("water_zone", "Zone %d: on for %d min", zone, minutes);
+            ESP_LOGI("water_zone", "Zone %d: on for %d min", zone, run);
             // Through the "Valve" switch, which checks the caps before anything
             // reaches the MCU. Synchronous: a refused start leaves it off.
             v[zone - 1]->turn_on();
@@ -404,24 +405,13 @@ script:
 
   # Turns off every running zone whose budget (its own or the total) is
   # spent. Run when either cap changes (or is set again to the same value),
-  # so lowering one acts at once. "Spent" is used >= cap, the same test as
-  # the meter's: a zone in its last allowed minute has used all of its cap,
-  # so it's closed then rather than at the end of that minute (fail safe).
+  # so lowering one acts at once. Each zone's zone_N_enforce does the test.
   - id: budget_enforce
-    mode: queued
     then:
       - lambda: |-
-          switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
-          uint32_t used[] = {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)};
-          float zone_cap = id(zone_daily_max).state;
-          float total_cap = id(total_daily_max).state;
-          bool total_spent = total_cap > 0 && id(total_minutes_today) >= total_cap;
-          for (int i = 0; i < 8; i++) {
-            if (z[i]->state && (total_spent || (zone_cap > 0 && used[i] >= zone_cap))) {
-              ESP_LOGW("budget", "Zone %d: daily budget now spent, turning off", i + 1);
-              z[i]->turn_off();
-            }
-          }
+          for (auto *e : {id(zone_1_enforce), id(zone_2_enforce), id(zone_3_enforce), id(zone_4_enforce),
+                          id(zone_5_enforce), id(zone_6_enforce), id(zone_7_enforce), id(zone_8_enforce)})
+            e->execute();
 
   # Settings check: warns when the max runtime, the daily caps and the
   # schedule contradict each other. Never changes a setting or blocks
@@ -568,6 +558,11 @@ script:
                   - lambda: |-
                       switch_::Switch *v[] = {id(zone_1_valve), id(zone_2_valve), id(zone_3_valve), id(zone_4_valve), id(zone_5_valve), id(zone_6_valve), id(zone_7_valve), id(zone_8_valve)};
                       v[iteration % 8]->turn_on();
+                      // The pass's planned end: the max runtime stopping it
+                      // there isn't recorded as a limit cut, earlier is.
+                      uint32_t *end[] = {&id(zone_1_planned_end), &id(zone_2_planned_end), &id(zone_3_planned_end), &id(zone_4_planned_end), &id(zone_5_planned_end), &id(zone_6_planned_end), &id(zone_7_planned_end), &id(zone_8_planned_end)};
+                      number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
+                      *end[iteration % 8] = millis() + (uint32_t) (m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state);
                   - delay: !lambda |-
                       number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
                       return m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state;
@@ -609,7 +604,8 @@ text_sensor:
     icon: mdi:alert-outline
     entity_category: diagnostic
     update_interval: never
-  # The last zone stopped by the max runtime, e.g. "Zone 3 29/11 07:30".
+  # The last zone a limit cut short (the max runtime or a daily cap), e.g.
+  # "Zone 3 29/11 07:30". Recorded by each zone's zone_N_cut.
   - platform: template
     id: last_limit_cut
     name: ${gadnic_last_limit_cut_name}

@@ -68,7 +68,11 @@ At boot the MCU answers the heartbeat and reports
 - **History**, kept across reboots and written to flash only when it changes:
   per zone *Last watering* (start time) and *Last duration* (minutes); for the
   controller *Last watering* (the newest of any zone) and *Last limit cut*
-  (e.g. "Zone 3 29/11 07:30", the last zone the max runtime stopped). Times go
+  (e.g. "Zone 3 29/11 07:30", the last run a limit cut short: the max runtime,
+  or a daily cap spent mid-run or lowered under a running zone). A start the
+  caps refused isn't a cut, and neither is a `water_zone` run or a schedule
+  pass that the max runtime stops at its planned end (within 2 s); a
+  `water_zone` run asked longer than the max runtime is. Times go
   through a float, so they round to about 2 minutes. A run cut short by a power
   loss isn't recorded.
 - **Schedule** (*experimental: compiled and its settings checked on the
@@ -222,7 +226,8 @@ At boot the MCU answers the heartbeat and reports
     minutes: 10   # 0 turns the zone off
   ```
 
-  - `minutes` is cut to *Zone max runtime* (logged as a warning).
+  - A run asked longer than *Zone max runtime* is ended by it (logged as a
+    warning, and recorded in *Last limit cut*).
   - A zone with a cap spent (its own or the total) isn't opened; one with
     less left than asked opens and stops when the first cap runs out.
   - If the zone is already on, the timer starts now, but the max runtime

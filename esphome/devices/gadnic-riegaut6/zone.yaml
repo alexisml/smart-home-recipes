@@ -60,9 +60,23 @@ script:
     mode: restart
     then:
       - delay: !lambda "return id(zone_max_runtime).state * 60 * 1000;"
+      - script.execute:
+          id: zone_${n}_cut
+          reason: max runtime reached
+
+  # Every limit closes the zone through this script. It is a script of its
+  # own because turning the zone off runs its on_turn_off, which stops the
+  # limit's timer (and, in extended.yaml, the budget meter): a step placed
+  # after the OFF inside one of those would silently never run. Steps added
+  # here (extended.yaml records the cut) do run after the OFF.
+  - id: zone_${n}_cut
+    parameters:
+      reason: string
+    then:
       - logger.log:
           level: WARN
-          format: "Zone ${n}: max runtime reached, turning off"
+          format: "Zone ${n}: %s, turning off"
+          args: [reason.c_str()]
       - switch.turn_off: zone_${n}
 
   # Checks that an OFF reached the valve. The tuya component sends each
