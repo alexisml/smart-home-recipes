@@ -81,8 +81,6 @@ substitutions:
   # "Settings conflict reason" lines (printf, joined with "; "). Keep them
   # short: Home Assistant cuts a text state at 255 characters.
   gadnic_conflict_total_below_zone: "total cap %d min < zone cap %d min"
-  gadnic_conflict_runtime_over_zone: "max runtime %d min > zone cap %d min"
-  gadnic_conflict_runtime_over_total: "max runtime %d min > total cap %d min"
   gadnic_conflict_schedule_over_zone: "schedule zone %d: %d min > zone cap %d min"
   gadnic_conflict_schedule_over_total: "schedule: %d min > total cap %d min"
 
@@ -431,14 +429,9 @@ script:
             snprintf(line, sizeof(line), "${gadnic_conflict_total_below_zone}", tc, zc);
             add(line);
           }
-          if (zc > 0 && r > zc) {
-            snprintf(line, sizeof(line), "${gadnic_conflict_runtime_over_zone}", r, zc);
-            add(line);
-          }
-          if (tc > 0 && r > tc) {
-            snprintf(line, sizeof(line), "${gadnic_conflict_runtime_over_total}", r, tc);
-            add(line);
-          }
+          // A max runtime longer than a cap isn't flagged: the max runtime
+          // is a per-run safety net and the caps are normally shorter, so
+          // the cap simply ends that run first.
           // The schedule only counts while it's enabled (as the normal
           // schedule or as the HA-away backup: same run either way).
           if (id(schedule_enabled).state) {
