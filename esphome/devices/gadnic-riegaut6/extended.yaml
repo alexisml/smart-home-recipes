@@ -225,7 +225,8 @@ number:
   # Daily budget, per zone: the most minutes any one zone may run in a day,
   # however it's started (HA, water_zone, the web page, the front buttons,
   # the schedule). 0 = off. Set it to one normal watering plus a margin.
-  # Lowering it below what a running zone has used turns that zone off now.
+  # Any change to either cap closes every running zone that has used all of
+  # its cap, even one in its last allowed minute (see budget_enforce).
   - platform: template
     id: zone_daily_max
     name: ${gadnic_zone_daily_max_name}
@@ -387,7 +388,10 @@ script:
           id(total_today).update();
 
   # Turns off every running zone whose budget (its own or the total) is
-  # spent. Run when either cap changes, so lowering one acts at once.
+  # spent. Run when either cap changes (or is set again to the same value),
+  # so lowering one acts at once. "Spent" is used >= cap, the same test as
+  # the meter's: a zone in its last allowed minute has used all of its cap,
+  # so it's closed then rather than at the end of that minute (fail safe).
   - id: budget_enforce
     mode: queued
     then:
