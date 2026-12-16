@@ -162,6 +162,15 @@ At boot the MCU answers the heartbeat and reports
     the counters reset. So a single bad sync can't store a far-future date
     that would block resets for years, and in the worst case *Reset today's
     minutes* puts things right by hand.
+  - **The cost of that hour:** after more than a day without power, the
+    counters from the last day the device was on still count for the first
+    hour. If a cap was used up that day, zones stay refused for that hour,
+    and an on-device schedule whose 30-minute start window falls inside it
+    (for example the "HA is away" backup) is skipped that day and tried
+    again on its next day. That's kept on purpose: a long outage and a bad
+    clock sync look the same from here (a big jump at the first sync), and
+    the hour is what stops a bad sync from resetting the caps. *Reset
+    today's minutes* ends the wait by hand.
 
   **Does the total cap add anything?** The max runtime limits one run; the
   per-zone cap limits how many runs a zone gets in a day, so with N zones
