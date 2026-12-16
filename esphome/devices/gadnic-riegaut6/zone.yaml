@@ -11,6 +11,14 @@ esphome:
   on_boot:
     - priority: -100
       then:
+        # Track what the MCU itself reports for this zone. The switch's state
+        # is ESPHome's view (set as soon as a command is queued); this is the
+        # MCU's, used to check that an OFF really got through.
+        - lambda: |-
+            id(gadnic_tuya).register_listener(${dp}, [](tuya::TuyaDatapoint d) {
+              id(zone_${n}_mcu_on) = d.value_bool;
+              if (!d.value_bool) id(zone_${n}_close_failed) = false;
+            });
         # All zones off whenever this module boots. After a power cut the MCU
         # starts with everything off anyway, but after an OTA or a module crash
         # it keeps a running zone on, and its time limit would restart from
@@ -36,9 +44,11 @@ switch:
             - script.execute:
                 id: zones_off_except
                 keep: ${n}
+      - script.stop: zone_${n}_close_check
       - script.execute: zone_${n}_limit
     on_turn_off:
       - script.stop: zone_${n}_limit
+      - script.execute: zone_${n}_close_check
 
 script:
   # Safety limit: off after "Zone max runtime", however the zone was started.
@@ -50,3 +60,50 @@ script:
           level: WARN
           format: "Zone ${n}: max runtime reached, turning off"
       - switch.turn_off: zone_${n}
+
+  # Checks that an OFF reached the valve. The tuya component sends each
+  # command once (no retry after its 300 ms timeout once running), and skips
+  # an OFF when the MCU's last report already says off, so a lost frame or a
+  # command crossing the MCU's echo could leave the valve open while ESPHome
+  # shows off and the time limit is stopped. 2 s after an OFF, and twice
+  # more, if the MCU still reports the zone on, OFF is forced out again.
+  # If it's still on after that, "Valve not closing" turns on and OFF is
+  # re-sent every 30 s until the MCU reports it closed. Turning the zone on
+  # again cancels the check.
+  - id: zone_${n}_close_check
+    mode: restart
+    then:
+      - repeat:
+          count: 3
+          then:
+            - delay: 2s
+            - if:
+                condition:
+                  lambda: return !id(zone_${n}).state && id(zone_${n}_mcu_on);
+                then:
+                  - logger.log:
+                      level: WARN
+                      format: "Zone ${n}: MCU still reports the valve on, sending OFF again"
+                  - lambda: id(gadnic_tuya).force_set_boolean_datapoint_value(${dp}, false);
+      - delay: 2s
+      - while:
+          condition:
+            lambda: return !id(zone_${n}).state && id(zone_${n}_mcu_on);
+          then:
+            - lambda: |-
+                if (!id(zone_${n}_close_failed))
+                  ESP_LOGE("zone", "Zone ${n}: valve still reported on after OFF; retrying every 30 s");
+                id(zone_${n}_close_failed) = true;
+                id(gadnic_tuya).force_set_boolean_datapoint_value(${dp}, false);
+            - delay: 30s
+
+globals:
+  # The MCU's last report for this zone (true = on).
+  - id: zone_${n}_mcu_on
+    type: bool
+    initial_value: "false"
+  # Set when an OFF didn't get through after the retries; cleared when the
+  # MCU reports the zone off.
+  - id: zone_${n}_close_failed
+    type: bool
+    initial_value: "false"

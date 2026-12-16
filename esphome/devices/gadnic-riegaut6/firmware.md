@@ -42,6 +42,17 @@ Build it with any recent ESPHome; it was tested with 2026.10.2.
   a running zone on and its time limit would restart from zero. The cost: an
   update during a watering run ends that run.
 
+- **Every OFF is checked.** ESPHome's `tuya:` component sends each command
+  once: after start-up it doesn't retry when the MCU doesn't answer, and it
+  skips an OFF when the MCU's last report already says off (which happens
+  when an OFF follows an ON before the MCU has echoed the ON). Either way a
+  valve could stay open while ESPHome shows it off and its time limit is
+  stopped. So the package keeps the MCU's own report for each zone and, 2 s
+  after any OFF (and twice more), forces the OFF out again if the MCU still
+  reports the zone on. If it's still on after that, **Valve not closing**
+  (`device_class: problem`) turns on, an ERROR is logged, and OFF is re-sent
+  every 30 s until the MCU reports the zone closed. *Compiled, not yet seen
+  on the device.*
 - **Watering** (`device_class: running`) is on while any valve is on, whatever
   started it.
 
