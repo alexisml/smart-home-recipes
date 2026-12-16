@@ -69,6 +69,7 @@ substitutions:
   gadnic_total_budget_spent_name: Total daily budget spent
   gadnic_settings_conflict_name: Settings conflict
   gadnic_settings_conflict_reason_name: Settings conflict reason
+  gadnic_budget_reset_name: Reset today's minutes
 
   # ---- Texts --------------------------------------------------------------
   # "Last limit cut" when nothing was cut yet.
@@ -329,23 +330,57 @@ datetime:
     entity_category: config
 
 script:
-  # New day for the daily budget: once the clock says the local date is later
-  # than the one the counters belong to, every zone's "Minutes today" goes
-  # back to 0. Runs once a minute, at boot and with every metered minute.
-  # Without a valid clock nothing resets: restored counters keep counting
-  # into the old day (fail safe: less water, never more). A clock that goes
-  # back to an earlier day doesn't reset either.
+  # New day for the daily budget: every zone's "Minutes today" and the total
+  # go back to 0 when the local date moves on by one day. Runs once a
+  # minute, at boot, at each start and with every metered minute.
+  # - Without a valid clock nothing resets: restored counters keep counting
+  #   into their old day (fail safe: less water, never more).
+  # - A clock a day or less behind the counters' day: ignored.
+  # - Any other jump (more than a day ahead, e.g. after days powered off or a
+  #   bogus sync, or more than a day behind, e.g. after such a bogus date was
+  #   stored) is only accepted once the clock has said so for an hour; then
+  #   that date is taken as today and the counters reset.
+  # "Reset today's minutes" resets them by hand.
   - id: budget_new_day
     mode: queued
     then:
       - lambda: |-
           auto now = id(${gadnic_time_id}).now();
           if (!now.is_valid()) return;
-          uint32_t day = (uint32_t) now.year * 1000 + now.day_of_year;
-          if (day <= id(budget_day)) return;
-          if (id(budget_day) != 0)
-            ESP_LOGI("budget", "New day: daily budget counters back to 0");
+          // Local date as days since 1970-01-01 (civil-from-days inverse).
+          int y = now.year - (now.month <= 2);
+          int era = (y >= 0 ? y : y - 399) / 400;
+          int yoe = y - era * 400;
+          int mp = now.month > 2 ? now.month - 3 : now.month + 9;
+          int doy = (153 * mp + 2) / 5 + now.day_of_month - 1;
+          int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+          uint32_t day = (uint32_t) (era * 146097 + doe - 719468);
+          uint32_t stored = id(budget_day);
+          if (stored == 0 || day == stored + 1) {
+            // First ever, or the next day: reset now.
+          } else if (day == stored || day + 1 == stored) {
+            id(budget_jump_since) = 0;              // same day, or a day behind
+            return;
+          } else {
+            // A jump: accept it only once it has lasted an hour.
+            if (id(budget_jump_since) == 0) {
+              id(budget_jump_since) = millis() | 1;
+              ESP_LOGW("budget", "Clock jumped %d day(s) from the counters' day; waiting an hour before resetting",
+                       (int) day - (int) stored);
+              return;
+            }
+            if (millis() - id(budget_jump_since) < 3600000) return;
+          }
+          id(budget_jump_since) = 0;
+          if (stored != 0) ESP_LOGI("budget", "New day: daily budget counters back to 0");
           id(budget_day) = day;
+          id(budget_reset).execute();
+
+  # Every zone's "Minutes today" and the total back to 0.
+  - id: budget_reset
+    mode: queued
+    then:
+      - lambda: |-
           for (uint32_t *u : {&id(zone_1_minutes_today), &id(zone_2_minutes_today), &id(zone_3_minutes_today), &id(zone_4_minutes_today), &id(zone_5_minutes_today), &id(zone_6_minutes_today), &id(zone_7_minutes_today), &id(zone_8_minutes_today)})
             *u = 0;
           id(total_minutes_today) = 0;
@@ -575,6 +610,24 @@ text_sensor:
       }
       return {buf};
 
+button:
+  # Sets every zone's "Minutes today" and the total to 0 now, and takes the
+  # clock's date (if it has one) as today. For a mistaken count, or a date
+  # stuck in the future after a bad clock sync. Gives the zones their full
+  # caps again, so it's a deliberate action: config, not on the main card.
+  - platform: template
+    id: budget_reset_button
+    name: ${gadnic_budget_reset_name}
+    icon: mdi:timer-refresh-outline
+    entity_category: config
+    on_press:
+      - lambda: |-
+          ESP_LOGW("budget", "Today's minutes reset by hand");
+          id(budget_day) = 0;            // next check takes the clock's date
+          id(budget_jump_since) = 0;
+      - script.execute: budget_reset
+      - script.execute: budget_new_day
+
 binary_sensor:
   # ON when some zone's minutes per pass exceed the max runtime.
   - platform: template
@@ -632,11 +685,16 @@ globals:
     type: uint32_t
     restore_value: true
     initial_value: "0"
-  # The local date the daily budget counters belong to (year * 1000 + day of
-  # the year); 0 = never set.
+  # The local date the daily budget counters belong to, as days since
+  # 1970-01-01; 0 = never set.
   - id: budget_day
     type: uint32_t
     restore_value: true
+    initial_value: "0"
+  # millis() when the clock first disagreed with budget_day by a jump (0 =
+  # no jump pending). Not kept across reboots: the hour starts again.
+  - id: budget_jump_since
+    type: uint32_t
     initial_value: "0"
 
 # Schedule check and the budget's new day, once a minute (a few comparisons).

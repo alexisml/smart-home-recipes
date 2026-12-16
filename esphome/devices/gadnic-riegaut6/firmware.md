@@ -103,6 +103,7 @@ At boot the MCU answers the heartbeat and reports
   | *Minutes today* (per zone) / *Total minutes today* | — | Minutes used today, per zone and in total. Counted with the caps off too. |
   | *Zone daily budget spent* | — | `device_class: problem`. On while some zone has used its own cap. |
   | *Total daily budget spent* | — | `device_class: problem`. On while the total cap is used up: every zone stays closed until the next day. |
+  | *Reset today's minutes* | — | Button (config). Sets every zone's and the total's minutes today to 0 and takes the clock's date as today. For a wrong count or a date stuck after a bad clock sync. It gives the zones their full caps back, so use it on purpose. |
 
   Two sensors rather than one with a reason, so an automation or a dashboard
   can tell "one zone is done for today" from "everything is done for today"
@@ -143,8 +144,14 @@ At boot the MCU answers the heartbeat and reports
     still caps that run.
   - **No clock:** without a valid time (no NTP and no Home Assistant since
     boot) nothing resets, so the counters keep counting into the day they
-    belong to: less water, never more. A clock that jumps back to an earlier
-    day doesn't reset them either.
+    belong to: less water, never more.
+  - **Clock jumps:** a clock up to a day behind the counters' day is
+    ignored. A jump of more than a day either way (the device was off for
+    days, or a bad sync gave a wrong date, or corrected one) is only taken
+    once the clock has said so for an hour; then that date becomes today and
+    the counters reset. So a single bad sync can't store a far-future date
+    that would block resets for years, and in the worst case *Reset today's
+    minutes* puts things right by hand.
 
   **Does the total cap add anything?** The max runtime limits one run; the
   per-zone cap limits how many runs a zone gets in a day, so with N zones
