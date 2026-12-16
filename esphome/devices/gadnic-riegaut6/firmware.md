@@ -151,7 +151,10 @@ At boot the MCU answers the heartbeat and reports
     still caps that run.
   - **No clock:** without a valid time (no NTP and no Home Assistant since
     boot) nothing resets, so the counters keep counting into the day they
-    belong to: less water, never more.
+    belong to: less water, never more. With no date stored yet (first clock
+    after a fresh flash, or *Reset today's minutes* pressed without a clock),
+    the first valid date is taken as the counters' day without resetting
+    them, so minutes counted before it still count.
   - **Clock jumps:** a clock up to a day behind the counters' day is
     ignored. A jump of more than a day either way (the device was off for
     days, or a bad sync gave a wrong date, or corrected one) is only taken

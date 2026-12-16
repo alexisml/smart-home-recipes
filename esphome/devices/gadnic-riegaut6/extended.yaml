@@ -358,8 +358,17 @@ script:
           int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
           uint32_t day = (uint32_t) (era * 146097 + doe - 719468);
           uint32_t stored = id(budget_day);
-          if (stored == 0 || day == stored + 1) {
-            // First ever, or the next day: reset now.
+          if (stored == 0) {
+            // No date yet (first clock after a fresh flash, or after "Reset
+            // today's minutes" pressed without a clock): this date is the
+            // counters' day. Nothing is reset, so minutes counted before the
+            // clock arrived still count.
+            id(budget_day) = day;
+            id(budget_jump_since) = 0;
+            return;
+          }
+          if (day == stored + 1) {
+            // The next day: reset now.
           } else if (day == stored || day + 1 == stored) {
             id(budget_jump_since) = 0;              // same day, or a day behind
             return;
@@ -374,7 +383,7 @@ script:
             if (millis() - id(budget_jump_since) < 3600000) return;
           }
           id(budget_jump_since) = 0;
-          if (stored != 0) ESP_LOGI("budget", "New day: daily budget counters back to 0");
+          ESP_LOGI("budget", "New day: daily budget counters back to 0");
           id(budget_day) = day;
           id(budget_reset).execute();
 
@@ -618,7 +627,8 @@ text_sensor:
 
 button:
   # Sets every zone's "Minutes today" and the total to 0 now, and takes the
-  # clock's date (if it has one) as today. For a mistaken count, or a date
+  # clock's date as today (or, without a clock yet, the first valid date,
+  # without resetting again then). For a mistaken count, or a date
   # stuck in the future after a bad clock sync. Gives the zones their full
   # caps again, so it's a deliberate action: config, not on the main card.
   - platform: template
@@ -627,12 +637,14 @@ button:
     icon: mdi:timer-refresh-outline
     entity_category: config
     on_press:
+      - script.execute: budget_reset
       - lambda: |-
           ESP_LOGW("budget", "Today's minutes reset by hand");
-          id(budget_day) = 0;            // next check takes the clock's date
           id(budget_jump_since) = 0;
-      - script.execute: budget_reset
-      - script.execute: budget_new_day
+          // Today is the clock's date now; without a clock, the first valid
+          // time becomes today (without a second reset).
+          id(budget_day) = 0;
+          id(budget_new_day).execute();
 
 binary_sensor:
   # ON when some zone's minutes per pass exceed the max runtime.
