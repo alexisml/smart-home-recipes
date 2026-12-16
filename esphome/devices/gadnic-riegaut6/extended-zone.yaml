@@ -106,9 +106,10 @@ script:
   # Daily budget meter, running while the zone is on. Each started minute is
   # charged to the zone and to the total: the first as the zone opens, each
   # next one 2 s into it. The 2 s let a run of exactly N minutes (water_zone,
-  # the schedule) close before an N+1th minute is charged; a reboot or power
-  # cut still can't hide a started minute, so the count may run up to a
-  # minute high, never low. The zone is turned off once its own cap or the
+  # the schedule) close before an N+1th minute is charged. A reboot can't
+  # hide a started minute. A power cut can lose the last minute charged if
+  # it came less than 60 s before (the flash write interval), except a run's
+  # first minute, which is written at once. The zone is turned off once its own cap or the
   # total cap is used up, which can also cut a run short.
   - id: zone_${n}_meter
     mode: restart
@@ -146,6 +147,17 @@ script:
                         id(zone_${n}_today).update();
                         id(total_today).update();
                       }
+                  # A run's first minute goes to flash at once, so a power cut
+                  # right after a start can't lose it (later minutes are
+                  # written within 60 s). Restored globals reach the
+                  # preferences within 1 s, hence the wait. One extra flash
+                  # write per run.
+                  - if:
+                      condition:
+                        lambda: return id(zone_${n}_run_charged) == 1;
+                      then:
+                        - delay: 1500ms
+                        - lambda: global_preferences->sync();
                   # Until the next minute is due (0 if one is still owed).
                   - delay: !lambda |-
                       uint32_t e = millis() - id(zone_${n}_run_t0);
@@ -184,7 +196,8 @@ globals:
     initial_value: "0"
   # Minutes charged today against the daily budget. Kept across reboots and
   # reset by budget_new_day once the clock says a new day has started. Saved
-  # to flash at most once a minute, and only while the zone runs.
+  # to flash at most once a minute (and at a run's first minute), only while
+  # the zone runs.
   - id: zone_${n}_minutes_today
     type: uint32_t
     restore_value: true

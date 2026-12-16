@@ -112,8 +112,9 @@ At boot the MCU answers the heartbeat and reports
   - **Every started minute counts**, to the zone and to the total: the first
     as the zone opens, each next one 2 s into it. A run of 1 s costs a
     minute, a run of exactly 10 minutes costs 10 (the 2 s let it close
-    first), 10 min 30 s costs 11. A reboot or power cut can't hide a minute
-    already started: the count can be up to a minute high, never low.
+    first), 10 min 30 s costs 11. A reboot can't hide a minute already
+    started, so after a reboot the count can be up to a minute high, never
+    low.
   - **A spent zone doesn't open.** In the extended package each zone's
     *Valve* in Home Assistant and on the web page is a template switch in
     front of the (now internal) tuya switch, with the same name on the same
@@ -131,8 +132,11 @@ At boot the MCU answers the heartbeat and reports
     then, and the OFF is checked like any other (see *Every OFF is checked*).
   - **A running zone is turned off when its cap runs out.** Changing either
     cap closes every running zone that has used all of it.
-  - **Reboots:** the counters are kept across reboots (written to flash at
-    most once a minute, only while a zone runs).
+  - **Reboots and power cuts:** the counters are kept across reboots. They
+    reach flash at most once a minute while a zone runs, plus once as each
+    run's first minute is charged. So a power cut can lose up to one minute
+    charged in the last 60 s (never a run's first minute). The valves close
+    on a power cut anyway.
   - **Midnight:** the counters go back to 0 within a minute of local midnight
     (or at the first zone start after it). A run that crosses midnight is
     split: the minutes after midnight count for the new day. The max runtime
