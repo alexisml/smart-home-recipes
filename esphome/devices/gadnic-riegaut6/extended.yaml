@@ -19,7 +19,10 @@
 #     today"; kept across reboots, reset at local midnight). Once a cap is
 #     used up, any zone it covers is turned straight back off until the next
 #     day, and "Zone daily budget spent" / "Total daily budget spent" turns
-#     on. A guard against a runaway automation, not a schedule.
+#     on. A guard against a runaway automation, not a schedule. Each zone's
+#     "Valve" becomes a template switch in front of the tuya one (same name,
+#     same Home Assistant entity) that checks the caps before anything
+#     reaches the MCU. "Reset today's minutes" zeroes the counters by hand.
 #   - A settings check: "Settings conflict" (problem) and "Settings conflict
 #     reason" when the max runtime, the daily caps and the schedule
 #     contradict each other. It only warns.
