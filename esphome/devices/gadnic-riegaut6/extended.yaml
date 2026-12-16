@@ -341,7 +341,10 @@ script:
   # - Any other jump (more than a day ahead, e.g. after days powered off or a
   #   bogus sync, or more than a day behind, e.g. after such a bogus date was
   #   stored) is only accepted once the clock has said so for an hour; then
-  #   that date is taken as today and the counters reset.
+  #   that date is taken as today and the counters reset. After days without
+  #   power this means the old counters stand for that hour (less water, and
+  #   a schedule window inside it is skipped): kept on purpose, since a long
+  #   outage and a bad sync look the same at the first sync.
   # "Reset today's minutes" resets them by hand.
   - id: budget_new_day
     mode: queued
