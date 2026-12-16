@@ -114,11 +114,23 @@ At boot the MCU answers the heartbeat and reports
     minute, a run of exactly 10 minutes costs 10 (the 2 s let it close
     first), 10 min 30 s costs 11. A reboot or power cut can't hide a minute
     already started: the count can be up to a minute high, never low.
-  - **A spent zone is turned straight back off** when anything turns it on
-    (its `on_turn_on`), and a running zone is turned off when its cap runs
-    out. Lowering either cap below what's been used turns the affected zones
-    off at once. With *One zone at a time* on, the other zones were already
-    turned off by that attempt.
+  - **A spent zone doesn't open.** In the extended package each zone's
+    *Valve* in Home Assistant and on the web page is a template switch in
+    front of the (now internal) tuya switch, with the same name on the same
+    zone sub-device, so the Home Assistant entity doesn't change. It checks
+    the caps before anything is sent: a refused start from Home Assistant,
+    the web page, `water_zone` or the on-device schedule never reaches the
+    MCU, the valve doesn't open, and *One zone at a time* doesn't close the
+    other zones.
+  - **The MCU's own starts are caught after the fact.** The front buttons and
+    the MCU's stored programs open the valve at the MCU first; ESPHome only
+    hears about it from the MCU's report. Then the zone's `on_turn_on`
+    turns it straight back off (forcing the OFF out), so the valve is open
+    for about the time of that round trip (well under a second, *not yet
+    measured*). *One zone at a time* has already closed the other zones by
+    then, and the OFF is checked like any other (see *Every OFF is checked*).
+  - **A running zone is turned off when its cap runs out.** Changing either
+    cap closes every running zone that has used all of it.
   - **Reboots:** the counters are kept across reboots (written to flash at
     most once a minute, only while a zone runs).
   - **Midnight:** the counters go back to 0 within a minute of local midnight

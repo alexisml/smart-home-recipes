@@ -1,5 +1,6 @@
 # One zone of the extended package. extended.yaml includes it 8 times:
-#   zone_1: !include { file: extended-zone.yaml, vars: { n: 1 } }
+#   zone_1: !include { file: extended-zone.yaml, vars: { n: 1, dp: 101 } }
+# n = zone number, dp = its TuyaMCU switch datapoint (as in zone.yaml).
 # Adds per-zone history, the zone's schedule minutes, the daily budget meter
 # and the timed run on top of zone.yaml.
 
@@ -13,14 +14,19 @@ esphome:
             id(zone_${n}_last_duration).update();
             id(zone_${n}_today).update();
 
-# Appended to the core zone's switch.
 switch:
+  # The core zone's tuya switch becomes internal: Home Assistant and the web
+  # page get the "Valve" template switch below instead, with the same name on
+  # the same zone sub-device, so the Home Assistant entity (its unique id is
+  # MAC / sub-device / "switch" / name) stays the same.
   - id: !extend zone_${n}
+    internal: true
     on_turn_on:
-      # Daily budget: a zone that has used its minutes for today, or any zone
-      # once the total is used, is turned straight back off, however it was
-      # started. Otherwise the meter starts counting its minutes. A new day
-      # is checked first (just after midnight).
+      # Daily budget, last line: a start that reached the MCU anyway (its
+      # front buttons, its own schedule) while this zone's cap or the total
+      # is used up is turned straight back off. Otherwise the meter starts
+      # counting its minutes. A new day is checked first (just after
+      # midnight).
       - script.execute: budget_new_day
       - if:
           condition:
@@ -34,6 +40,9 @@ switch:
                 level: WARN
                 format: "Zone ${n}: daily budget spent, turning it back off"
             - switch.turn_off: zone_${n}
+            # Forced: the plain OFF is skipped while the MCU's last report
+            # still says off (an ON it hasn't echoed yet).
+            - lambda: id(gadnic_tuya).force_set_boolean_datapoint_value(${dp}, false);
           else:
             - script.execute: zone_${n}_meter
       - lambda: |-
@@ -54,6 +63,35 @@ switch:
           id(zone_${n}_t0) = 0;
           id(zone_${n}_last_minutes) = m;
           id(zone_${n}_last_duration).publish_state(m);
+
+  # What Home Assistant and the web page show and switch. Mirrors the
+  # tuya switch. Turning it on checks the daily caps first: a refused start
+  # sends nothing to the MCU, so the valve never opens and the other zones
+  # aren't touched. water_zone and the on-device schedule go through it too.
+  - platform: template
+    id: zone_${n}_valve
+    device_id: zone_${n}_device
+    name: ${gadnic_valve_name}
+    icon: mdi:sprinkler-variant
+    restore_mode: DISABLED
+    lambda: return id(zone_${n}).state;
+    turn_on_action:
+      - script.execute: budget_new_day
+      - if:
+          condition:
+            lambda: |-
+              return (id(zone_daily_max).state > 0 &&
+                      id(zone_${n}_minutes_today) >= id(zone_daily_max).state) ||
+                     (id(total_daily_max).state > 0 &&
+                      id(total_minutes_today) >= id(total_daily_max).state);
+          then:
+            - logger.log:
+                level: WARN
+                format: "Zone ${n}: daily budget spent, not opening"
+          else:
+            - switch.turn_on: zone_${n}
+    turn_off_action:
+      - switch.turn_off: zone_${n}
 
 # Appended to the core zone's time limit: remember which zone it cut, and when.
 script:

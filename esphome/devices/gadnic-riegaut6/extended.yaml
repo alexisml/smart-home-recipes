@@ -87,14 +87,15 @@ substitutions:
 
 packages:
   core: !include gadnic-riegaut6.yaml
-  zone_1: !include { file: extended-zone.yaml, vars: { n: 1 } }
-  zone_2: !include { file: extended-zone.yaml, vars: { n: 2 } }
-  zone_3: !include { file: extended-zone.yaml, vars: { n: 3 } }
-  zone_4: !include { file: extended-zone.yaml, vars: { n: 4 } }
-  zone_5: !include { file: extended-zone.yaml, vars: { n: 5 } }
-  zone_6: !include { file: extended-zone.yaml, vars: { n: 6 } }
-  zone_7: !include { file: extended-zone.yaml, vars: { n: 7 } }
-  zone_8: !include { file: extended-zone.yaml, vars: { n: 8 } }
+  # dp: the same datapoints as in gadnic-riegaut6.yaml.
+  zone_1: !include { file: extended-zone.yaml, vars: { n: 1, dp: 101 } }
+  zone_2: !include { file: extended-zone.yaml, vars: { n: 2, dp: 102 } }
+  zone_3: !include { file: extended-zone.yaml, vars: { n: 3, dp: 103 } }
+  zone_4: !include { file: extended-zone.yaml, vars: { n: 4, dp: 104 } }
+  zone_5: !include { file: extended-zone.yaml, vars: { n: 5, dp: 105 } }
+  zone_6: !include { file: extended-zone.yaml, vars: { n: 6, dp: 106 } }
+  zone_7: !include { file: extended-zone.yaml, vars: { n: 7, dp: 110 } }
+  zone_8: !include { file: extended-zone.yaml, vars: { n: 8, dp: 111 } }
 
 esphome:
   on_boot:
@@ -132,6 +133,7 @@ api:
             id(budget_new_day).execute();  // just after midnight: count from 0
             switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
             uint32_t used[] = {id(zone_1_minutes_today), id(zone_2_minutes_today), id(zone_3_minutes_today), id(zone_4_minutes_today), id(zone_5_minutes_today), id(zone_6_minutes_today), id(zone_7_minutes_today), id(zone_8_minutes_today)};
+            switch_::Switch *v[] = {id(zone_1_valve), id(zone_2_valve), id(zone_3_valve), id(zone_4_valve), id(zone_5_valve), id(zone_6_valve), id(zone_7_valve), id(zone_8_valve)};
             switch_::Switch *sw = z[zone - 1];
             if (minutes <= 0) {
               ESP_LOGI("water_zone", "Zone %d: 0 min, turning off", zone);
@@ -159,8 +161,9 @@ api:
               ESP_LOGW("water_zone", "Zone %d: only %d min of daily budget left; it will stop then",
                        zone, left);
             ESP_LOGI("water_zone", "Zone %d: on for %d min", zone, minutes);
-            sw->turn_on();
-            // turn_on() is synchronous here: a refusal has already turned it off.
+            // Through the "Valve" switch, which checks the caps before anything
+            // reaches the MCU. Synchronous: a refused start leaves it off.
+            v[zone - 1]->turn_on();
             if (!sw->state) return;
             switch (zone) {
               case 1: id(zone_1_timed)->execute(minutes); break;
@@ -507,9 +510,11 @@ script:
                     number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
                     return m[iteration % 8]->state > 0;
                 then:
+                  # Through the "Valve" switch, so the daily caps are checked
+                  # before anything reaches the MCU.
                   - lambda: |-
-                      switch_::Switch *z[] = {id(zone_1), id(zone_2), id(zone_3), id(zone_4), id(zone_5), id(zone_6), id(zone_7), id(zone_8)};
-                      z[iteration % 8]->turn_on();
+                      switch_::Switch *v[] = {id(zone_1_valve), id(zone_2_valve), id(zone_3_valve), id(zone_4_valve), id(zone_5_valve), id(zone_6_valve), id(zone_7_valve), id(zone_8_valve)};
+                      v[iteration % 8]->turn_on();
                   - delay: !lambda |-
                       number::Number *m[] = {id(zone_1_schedule), id(zone_2_schedule), id(zone_3_schedule), id(zone_4_schedule), id(zone_5_schedule), id(zone_6_schedule), id(zone_7_schedule), id(zone_8_schedule)};
                       return m[iteration % 8]->state * 60 * 1000 / id(schedule_passes).state;
