@@ -18,9 +18,12 @@ switch:
   # The core zone's tuya switch becomes internal: Home Assistant and the web
   # page get the "Valve" template switch below instead, with the same name on
   # the same zone sub-device, so the Home Assistant entity (its unique id is
-  # MAC / sub-device / "switch" / name) stays the same.
+  # MAC / sub-device / "switch" / name) stays the same. The tuya switch gets
+  # its own name too: the web page finds a switch by sub-device and name,
+  # internal or not, and would otherwise reach it first and skip the caps.
   - id: !extend zone_${n}
     internal: true
+    name: ${gadnic_valve_name} MCU
     on_turn_on:
       # Daily budget, last line: a start that reached the MCU anyway (its
       # front buttons, its own schedule) while this zone's cap or the total
