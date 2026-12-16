@@ -129,7 +129,8 @@ script:
 binary_sensor:
   # ON while a zone that was switched off is still reported on by the MCU
   # after the OFF was sent again (see zone.yaml, zone_N_close_check). Off
-  # once the MCU reports it closed.
+  # once the MCU reports it closed, or when that zone is turned on again
+  # (its next OFF is checked afresh).
   - platform: template
     id: valve_not_closing
     name: ${gadnic_valve_not_closing_name}
