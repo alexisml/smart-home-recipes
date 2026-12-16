@@ -131,8 +131,10 @@ At boot the MCU answers the heartbeat and reports
     for about the time of that round trip (well under a second, *not yet
     measured*). *One zone at a time* has already closed the other zones by
     then, and the OFF is checked like any other (see *Every OFF is checked*).
-  - **A running zone is turned off when its cap runs out.** Changing either
-    cap closes every running zone that has used all of it.
+  - **A running zone is turned off when its cap runs out.** Any change to
+    either cap (even setting it to the same value) closes every running zone
+    that has used all of its cap. A zone in its last allowed minute counts
+    as having used it all, so it closes then, up to a minute early.
   - **Reboots and power cuts:** the counters are kept across reboots. They
     reach flash at most once a minute while a zone runs, plus once as each
     run's first minute is charged. So a power cut can lose up to one minute
