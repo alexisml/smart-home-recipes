@@ -1,6 +1,7 @@
 # One zone of the extended package. extended.yaml includes it 8 times:
 #   zone_1: !include { file: extended-zone.yaml, vars: { n: 1 } }
-# Adds per-zone history and the zone's schedule minutes on top of zone.yaml.
+# Adds per-zone history, the zone's schedule minutes, the daily budget meter
+# and the timed run on top of zone.yaml.
 
 esphome:
   on_boot:
@@ -10,12 +11,30 @@ esphome:
         - lambda: |-
             id(zone_${n}_last_watering).update();
             id(zone_${n}_last_duration).update();
+            id(zone_${n}_today).update();
 
 # Appended to the core zone's switch.
 switch:
   - id: !extend zone_${n}
     on_turn_on:
+      # Daily budget: a zone that has used its minutes for today is turned
+      # straight back off, however it was started. Otherwise the meter starts
+      # counting its minutes. A new day is checked first (just after midnight).
+      - script.execute: budget_new_day
+      - if:
+          condition:
+            lambda: |-
+              return id(zone_daily_max).state > 0 &&
+                     id(zone_${n}_minutes_today) >= id(zone_daily_max).state;
+          then:
+            - logger.log:
+                level: WARN
+                format: "Zone ${n}: daily budget spent, turning it back off"
+            - switch.turn_off: zone_${n}
+          else:
+            - script.execute: zone_${n}_meter
       - lambda: |-
+          if (!id(zone_${n}).state) return;  // refused by the budget above
           id(zone_${n}_t0) = millis();
           auto t = id(${gadnic_time_id}).now();
           if (t.is_valid()) {
@@ -24,6 +43,8 @@ switch:
             id(last_watering).update();
           }
     on_turn_off:
+      - script.stop: zone_${n}_meter
+      - script.stop: zone_${n}_timed
       - lambda: |-
           if (id(zone_${n}_t0) == 0) return;
           uint32_t m = (millis() - id(zone_${n}_t0) + 30000) / 60000;
@@ -41,6 +62,51 @@ script:
           id(limit_cut_time) = t.is_valid() ? t.timestamp : 0;
           id(last_limit_cut).update();
 
+  # Daily budget meter, running while the zone is on. Each minute is charged
+  # when it starts, so a reboot or a power cut can't hide a started minute
+  # (it may over-count by up to a minute, never under-count). The zone is
+  # turned off once today's minutes reach "Zone max minutes per day", which
+  # can also cut a run short.
+  - id: zone_${n}_meter
+    mode: restart
+    then:
+      - while:
+          condition:
+            switch.is_on: zone_${n}
+          then:
+            - script.execute: budget_new_day
+            - if:
+                condition:
+                  lambda: |-
+                    return id(zone_daily_max).state > 0 &&
+                           id(zone_${n}_minutes_today) >= id(zone_daily_max).state;
+                then:
+                  - logger.log:
+                      level: WARN
+                      format: "Zone ${n}: daily budget spent, turning off"
+                  - switch.turn_off: zone_${n}
+                else:
+                  - lambda: |-
+                      id(zone_${n}_minutes_today) += 1;
+                      id(zone_${n}_today).update();
+                  - delay: 60s
+
+  # Timed run from the water_zone action: the device closes the zone after
+  # `minutes`, whatever happens to Home Assistant. The max runtime and the
+  # daily budget still apply (water_zone already keeps minutes within the
+  # max runtime). Stopped whenever the zone turns off, so a later plain
+  # turn-on doesn't inherit an old timer.
+  - id: zone_${n}_timed
+    mode: restart
+    parameters:
+      minutes: int
+    then:
+      - delay: !lambda "return (uint32_t) minutes * 60 * 1000;"
+      - logger.log:
+          level: INFO
+          format: "Zone ${n}: timed run done, turning off"
+      - switch.turn_off: zone_${n}
+
 # History. Saved to flash only when it changes (at most once a minute), so a
 # few writes a day. A run cut by a power loss isn't recorded.
 globals:
@@ -52,6 +118,13 @@ globals:
     restore_value: true
     initial_value: "0"
   - id: zone_${n}_last_minutes
+    type: uint32_t
+    restore_value: true
+    initial_value: "0"
+  # Minutes charged today against the daily budget. Kept across reboots and
+  # reset by budget_new_day once the clock says a new day has started. Saved
+  # to flash at most once a minute, and only while the zone runs.
+  - id: zone_${n}_minutes_today
     type: uint32_t
     restore_value: true
     initial_value: "0"
@@ -98,3 +171,16 @@ sensor:
     update_interval: never
     lambda: |-
       return id(zone_${n}_last_start) ? (float) id(zone_${n}_last_minutes) : NAN;
+  # Minutes charged today against the daily budget (counted with the budget
+  # off too). Every started minute counts.
+  - platform: template
+    id: zone_${n}_today
+    device_id: zone_${n}_device
+    name: ${gadnic_minutes_today_name}
+    unit_of_measurement: min
+    accuracy_decimals: 0
+    state_class: total_increasing
+    icon: mdi:timer-sand
+    update_interval: never
+    lambda: |-
+      return (float) id(zone_${n}_minutes_today);

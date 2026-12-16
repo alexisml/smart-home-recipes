@@ -8,7 +8,7 @@ The core package, [`gadnic-riegaut6.yaml`](gadnic-riegaut6.yaml), has
 the [Wi-Fi fix](#wi-fi-the-network-drop-and-its-fix), the 8 zones, a settable
 time limit per zone, all zones off at boot, "one zone at a time" and a
 "Watering" sensor. [`extended.yaml`](extended.yaml) adds
-[history, a schedule and an alert](#extended-package). Your config adds Wi-Fi,
+[history, a schedule, an alert, a daily budget and a timed run](#extended-package). Your config adds Wi-Fi,
 the API, OTA, the web page and the [`resilience`](../../common/resilience/)
 and [`diagnostics`](../../common/diagnostics/) packages, as in
 [`example.yaml`](example.yaml) / [`example-extended.yaml`](example-extended.yaml).
@@ -80,8 +80,57 @@ At boot the MCU answers the heartbeat and reports
   notification names the zones. It clears itself once fixed. The notification
   needs **Allow the device to perform Home Assistant actions** on in the
   device's ESPHome integration options; texts are in `gadnic_alert_*`.
+- **Daily budget** (*compiled, not yet run on the device*). A guard against a
+  runaway automation that keeps restarting a zone: each run passes the max
+  runtime, but together they wouldn't stop. Off until *Zone max minutes per
+  day* is set above 0.
+
+  | Entity | Default | What it does |
+  |---|---|---|
+  | *Zone max minutes per day* | `gadnic_zone_daily_max_minutes` (0 = off) | The most minutes any one zone may run in a day, however it's started (HA, `water_zone`, the web page, the front buttons, the schedule). Set it to one normal watering plus a margin. Lowering it below what a running zone has used turns that zone off at once. |
+  | *Minutes today* (per zone) | — | Minutes that zone has used today. Counted with the budget off too. |
+  | *Daily budget spent* | — | `device_class: problem`. On while the budget is on and some zone has used all of today's minutes. |
+
+  How it counts:
+  - **Every started minute counts**, charged as it starts, so a run of 1 s
+    costs a minute and a 10-minute run costs 10. A reboot or power cut can't
+    hide a minute already started: the count can be up to a minute high,
+    never low.
+  - **A spent zone is turned straight back off** when anything turns it on
+    (its `on_turn_on`), and a running zone is turned off when its minutes run
+    out. With *One zone at a time* on, the other zones were already turned off
+    by that attempt.
+  - **Reboots:** the counters are kept across reboots (written to flash at
+    most once a minute, only while a zone runs).
+  - **Midnight:** the counters go back to 0 within a minute of local midnight.
+    A run that crosses midnight is split: the minutes after midnight count for
+    the new day. The max runtime still caps that run.
+  - **No clock:** without a valid time (no NTP and no Home Assistant since
+    boot) nothing resets, so the counters keep counting into the day they
+    belong to: less water, never more. A clock that jumps back to an earlier
+    day doesn't reset them either.
+- **Timed run** (*compiled, not yet run on the device*). The `water_zone`
+  action opens a zone and the device itself closes it, so the run ends on time
+  even if Home Assistant restarts or goes away mid-run. In Home Assistant it's
+  the action `esphome.<name>_water_zone`:
+
+  ```yaml
+  action: esphome.irrigation_controller_water_zone
+  data:
+    zone: 1       # 1-8
+    minutes: 10   # 0 turns the zone off
+  ```
+
+  - `minutes` is cut to *Zone max runtime* (logged as a warning).
+  - A zone with its daily budget spent isn't opened; one with less budget left
+    than asked opens and stops when the budget runs out.
+  - If the zone is already on, the timer starts now, but the max runtime
+    still counts from when the zone first turned on.
+  - Turning the zone off any other way cancels the timer, so a later plain
+    turn-on runs until the max runtime as usual.
 - Needs the [`resilience`](../../common/resilience/) package: the schedule uses
-  its clock and its "Home Assistant down" counter.
+  its clock and its "Home Assistant down" counter, and the daily budget its
+  clock.
 
 ## Datapoints
 

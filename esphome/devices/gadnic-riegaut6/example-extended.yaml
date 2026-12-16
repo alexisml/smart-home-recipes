@@ -3,8 +3,10 @@
 #
 # Everything in the core example, plus per-zone history, "Last watering",
 # "Last limit cut", an on-device schedule (EXPERIMENTAL, off until you turn
-# on "Schedule enabled") and an alert when a zone's minutes per pass are
-# longer than the max runtime.
+# on "Schedule enabled"), an alert when a zone's minutes per pass are
+# longer than the max runtime, a daily budget per zone ("Zone max minutes per
+# day", off until you set it above 0) and the water_zone action, which opens
+# a zone for N minutes and closes it on the device.
 #
 # For the alert to reach Home Assistant's notifications, turn on "Allow the
 # device to perform Home Assistant actions" in the device's ESPHome
@@ -40,6 +42,11 @@ substitutions:
 
   # Starting value of each zone's schedule minutes (0 = the schedule skips it).
   gadnic_zone_schedule_minutes: "30"
+
+  # Starting value of "Zone max minutes per day": the most minutes one zone
+  # may run in a day, a guard against a runaway automation. 0 = off. Set it
+  # to one normal watering plus a margin. Changeable at runtime.
+  gadnic_zone_daily_max_minutes: "0"
 
   # Optional: rename any entity or text, e.g. for a non-English Home
   # Assistant. The full list is at the top of gadnic-riegaut6.yaml and
