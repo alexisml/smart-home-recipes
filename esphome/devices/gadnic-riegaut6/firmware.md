@@ -119,7 +119,12 @@ At boot the MCU answers the heartbeat and reports
   - **A spent zone doesn't open.** In the extended package each zone's
     *Valve* in Home Assistant and on the web page is a template switch in
     front of the (now internal) tuya switch, with the same name on the same
-    zone sub-device, so the Home Assistant entity doesn't change. It checks
+    zone sub-device, so the Home Assistant entity doesn't change. The tuya
+    switch is renamed "<Valve> MCU": the web page looks switches up by name,
+    internal ones included, so with the same name it would reach the tuya
+    switch first and skip the check. (A hand-typed web address with the
+    "MCU" name still reaches it, as the web server doesn't check `internal`;
+    the page has no login anyway, see *Web page* above.) It checks
     the caps before anything is sent: a refused start from Home Assistant,
     the web page, `water_zone` or the on-device schedule never reaches the
     MCU, the valve doesn't open, and *One zone at a time* doesn't close the
