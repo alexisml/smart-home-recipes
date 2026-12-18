@@ -1,0 +1,804 @@
+# --------------------------------------------------------------------------
+# Sonoff POW Origin (POWR316) as a pump guard
+#
+# Meters a pump through the POWR316's CSE7766 and protects it on the device:
+# cuts it when it runs dry, optionally when it draws too much current or runs
+# too long, and warns about short-cycling. Works without Home Assistant or
+# Wi-Fi; HA gets the readings, the alerts and a history of cuts.
+#
+# For the plain POWR316 (16 A, ESP32-D0WD-V3, 4 MB, no screen). Not for the
+# POWR316D (adds an LCD) or the POWR320D (latching relay on other pins).
+#
+# Where it goes: supply -> POWR316 -> pressure switch -> pump. The relay stays
+# closed; the pressure switch starts and stops the pump. The POWR316 only
+# opens the relay to protect it.
+#
+# Your own config provides the name, wifi, api, ota and logger. See
+# example.yaml and README.md.
+#
+# Pinout from the esphome-devices page "Sonoff POWR316" and the Tasmota
+# template; confirmed on one unit.
+#
+# SPDX-License-Identifier: MIT
+# --------------------------------------------------------------------------
+
+substitutions:
+  # ---- Clock (daily counters, time of the last cut) -----------------------
+  powr316_timezone: UTC
+
+  # ---- Fixed timings --------------------------------------------------------
+  # Seconds after a start during which the dry-run check waits (inrush,
+  # priming).
+  powr316_start_ignore_s: "5"
+  # Dry-run auto-retries in a row before staying cut.
+  powr316_retries_max: "3"
+  # A run this long without a cut clears the retry count.
+  powr316_good_run_s: "300"
+
+  # ---- Defaults for the settings (HA can change them; they survive reboots)
+  # 0 disables a cut. The dry-run cut needs your pump's numbers: see
+  # README.md, "Calibrate".
+  powr316_running_w: "50"
+  powr316_dry_w: "0"
+  powr316_dry_s: "30"
+  powr316_dry_retry_min: "0"
+  powr316_starts_per_hour: "12"
+  powr316_overcurrent_a: "10"
+  powr316_long_run_min: "60"
+  # Cuts besides dry run: RESTORE_DEFAULT_ON or RESTORE_DEFAULT_OFF.
+  powr316_overcurrent_cut_default: RESTORE_DEFAULT_OFF
+  powr316_long_run_cut_default: RESTORE_DEFAULT_OFF
+
+  # ---- Features: true = present, false = hidden and inert -----------------
+  # Unquoted true/false only. Anything else fails validation.
+  # A note in HA's notification bell on each cut, cleared on rearm. Needs
+  # "Allow the device to perform Home Assistant actions" ticked on the
+  # device's ESPHome entry in HA.
+  powr316_ha_notification: false
+
+  # ---- Names (rename for another language) --------------------------------
+  powr316_power_switch_name: Power
+  powr316_rearm_name: Rearm
+  powr316_running_name: Running
+  powr316_power_name: Power
+  powr316_power_1s_name: Power 1 s
+  powr316_current_name: Current
+  powr316_voltage_name: Voltage
+  powr316_power_factor_name: Power factor
+  powr316_energy_name: Energy
+  powr316_energy_today_name: Energy today
+  powr316_run_today_name: Run time today
+  powr316_last_run_name: Last run
+  powr316_starts_today_name: Starts today
+  powr316_starts_hour_name: Starts last hour
+  powr316_dry_cut_name: Dry-run cut
+  powr316_long_cut_name: Long-run cut
+  powr316_overcurrent_cut_name: Over-current cut
+  powr316_long_run_name: Long run
+  powr316_short_cycling_name: Short-cycling
+  powr316_overcurrent_name: Over-current
+  powr316_last_cut_name: Last cut
+  powr316_cut_event_name: Cut
+  powr316_running_w_name: "Running: threshold"
+  powr316_dry_w_name: "Dry run: threshold"
+  powr316_dry_s_name: "Dry run: seconds"
+  powr316_dry_retry_name: "Dry run: retry (min)"
+  powr316_starts_per_hour_name: "Starts per hour: alert"
+  powr316_overcurrent_a_name: "Over-current: threshold"
+  powr316_long_run_min_name: "Long run: alert (min)"
+  powr316_long_run_cut_name: "Long run: cut"
+  powr316_overcurrent_cut_switch_name: "Over-current: cut"
+  # Words in "Last cut" and the HA note.
+  powr316_reason_dry: dry run
+  powr316_reason_long: long run
+  powr316_reason_overcurrent: over-current
+  powr316_no_clock: no clock
+  powr316_note_title: "Pump: protection cut"
+  powr316_note_rearm: "Rearm: short press on the button, Rearm, or turn Power on."
+
+esphome:
+  on_boot:
+    # 600: after the globals (800) restored a saved cut, before Wi-Fi.
+    priority: 600
+    then:
+      - globals.set:
+          id: powr316_boot_done
+          value: "true"
+      - if:
+          condition:
+            lambda: return id(powr316_cut_reason) == 0 && !id(powr316_manual_off);
+          then:
+            - switch.turn_on: powr316_relay
+          else:
+            - if:
+                condition:
+                  lambda: return id(powr316_cut_reason) == 0;
+                then:
+                  - logger.log:
+                      level: WARN
+                      format: "Saved manual OFF: relay open"
+                  - light.turn_off: powr316_relay_led
+                else:
+                  - logger.log:
+                      level: WARN
+                      format: "Saved protection cut (reason %d): relay open"
+                      args: [id(powr316_cut_reason)]
+                  - light.turn_on:
+                      id: powr316_relay_led
+                      effect: Cut
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+uart:
+  id: powr316_uart
+  rx_pin: GPIO16
+  baud_rate: 4800
+  parity: EVEN
+
+time:
+  - platform: sntp
+    id: powr316_time
+    timezone: ${powr316_timezone}
+    on_time:
+      # Midnight: daily counters.
+      - seconds: 0
+        minutes: 0
+        hours: 0
+        then:
+          - sensor.duty_time.reset: powr316_run_today
+          - lambda: id(powr316_starts_today) = 0;
+          - component.update: powr316_starts_today_sensor
+
+globals:
+  # false until on_boot runs. The relay switch reports OFF during its own
+  # setup; without this guard that would be saved as a manual OFF.
+  - id: powr316_boot_done
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  # true after a manual OFF; a restart keeps the pump off. Cleared by any ON.
+  - id: powr316_manual_off
+    type: bool
+    restore_value: true
+    initial_value: "false"
+  # 0 = none, 1 = dry run, 2 = long run, 3 = over-current. Survives reboots,
+  # so a pump cut for running dry stays cut after a power blip.
+  - id: powr316_cut_reason
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: powr316_retries
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: powr316_starts_today
+    type: int
+    restore_value: true
+    initial_value: "0"
+  # millis() of the current run's start; 0 = not running.
+  - id: powr316_run_since_ms
+    type: uint32_t
+    initial_value: "0"
+  # millis() of each start in the last hour.
+  - id: powr316_start_times
+    type: std::vector<uint32_t>
+  - id: powr316_dry_seconds
+    type: int
+    initial_value: "0"
+
+output:
+  - platform: ledc
+    id: powr316_relay_led_out
+    pin:
+      number: GPIO18
+      inverted: true
+
+light:
+  # Red LED: on = relay closed, blinking = a cut is latched.
+  - platform: monochromatic
+    id: powr316_relay_led
+    output: powr316_relay_led_out
+    internal: true
+    default_transition_length: 0s
+    effects:
+      - strobe:
+          name: Cut
+          colors:
+            - state: true
+              brightness: 100%
+              duration: 250ms
+            - state: false
+              duration: 750ms
+  # Blue LED: ESPHome status.
+  - platform: status_led
+    id: powr316_wifi_led
+    internal: true
+    pin:
+      number: GPIO5
+      inverted: true
+      ignore_strapping_warning: true   # only an LED on it
+
+switch:
+  - platform: gpio
+    id: powr316_relay
+    name: ${powr316_power_switch_name}
+    icon: mdi:water-pump
+    pin: GPIO13
+    # on_boot decides, so a saved cut never closes the relay for a moment.
+    restore_mode: DISABLED
+    on_turn_on:
+      # A cut was latched: this ON is a rearm, clear HA's note.
+      - if:
+          condition:
+            lambda: return id(powr316_cut_reason) != 0;
+          then:
+            - script.execute: powr316_note_clear
+      - lambda: |-
+          id(powr316_cut_reason) = 0;
+          id(powr316_dry_seconds) = 0;
+      - if:
+          condition:
+            lambda: return id(powr316_manual_off);
+          then:
+            - globals.set:
+                id: powr316_manual_off
+                value: "false"
+            - script.execute: powr316_save_now
+      - light.turn_on:
+          id: powr316_relay_led
+          effect: none
+    on_turn_off:
+      - if:
+          condition:
+            lambda: return id(powr316_cut_reason) == 0;
+          then:
+            - light.turn_off: powr316_relay_led
+            - if:
+                condition:
+                  lambda: return id(powr316_boot_done);
+                then:
+                  - globals.set:
+                      id: powr316_manual_off
+                      value: "true"
+                  - script.execute: powr316_save_now
+          else:
+            - light.turn_on:
+                id: powr316_relay_led
+                effect: Cut
+
+  - platform: template
+    id: powr316_long_run_cut
+    name: ${powr316_long_run_cut_name}
+    icon: mdi:timer-off-outline
+    entity_category: config
+    optimistic: true
+    restore_mode: ${powr316_long_run_cut_default}
+
+  - platform: template
+    id: powr316_overcurrent_cut_on
+    name: ${powr316_overcurrent_cut_switch_name}
+    icon: mdi:current-ac
+    entity_category: config
+    optimistic: true
+    restore_mode: ${powr316_overcurrent_cut_default}
+
+button:
+  - platform: template
+    id: powr316_rearm_button
+    name: ${powr316_rearm_name}
+    icon: mdi:restart
+    on_press:
+      - script.execute: powr316_rearm
+
+number:
+  - platform: template
+    id: powr316_running_w
+    name: ${powr316_running_w_name}
+    icon: mdi:flash
+    entity_category: config
+    unit_of_measurement: W
+    min_value: 10
+    max_value: 2000
+    step: 5
+    initial_value: ${powr316_running_w}
+    restore_value: true
+    optimistic: true
+    mode: box
+  - platform: template
+    id: powr316_dry_w
+    name: ${powr316_dry_w_name}
+    icon: mdi:water-off
+    entity_category: config
+    unit_of_measurement: W
+    min_value: 0      # 0 = dry-run cut off
+    max_value: 3500
+    step: 10
+    initial_value: ${powr316_dry_w}
+    restore_value: true
+    optimistic: true
+    mode: box
+  - platform: template
+    id: powr316_dry_s
+    name: ${powr316_dry_s_name}
+    icon: mdi:timer-sand
+    entity_category: config
+    unit_of_measurement: s
+    min_value: 5
+    max_value: 600
+    step: 1
+    # Longer than the pressure switch runs on after a tap closes.
+    initial_value: ${powr316_dry_s}
+    restore_value: true
+    optimistic: true
+    mode: box
+  - platform: template
+    id: powr316_dry_retry_min
+    name: ${powr316_dry_retry_name}
+    icon: mdi:timer-refresh-outline
+    entity_category: config
+    unit_of_measurement: min
+    min_value: 0      # 0 = never retry: rearm by hand
+    max_value: 1440
+    step: 1
+    initial_value: ${powr316_dry_retry_min}
+    restore_value: true
+    optimistic: true
+    mode: box
+  - platform: template
+    id: powr316_starts_per_hour
+    name: ${powr316_starts_per_hour_name}
+    icon: mdi:counter
+    entity_category: config
+    min_value: 1
+    max_value: 60
+    step: 1
+    initial_value: ${powr316_starts_per_hour}
+    restore_value: true
+    optimistic: true
+    mode: box
+  - platform: template
+    id: powr316_overcurrent_a
+    name: ${powr316_overcurrent_a_name}
+    icon: mdi:current-ac
+    entity_category: config
+    unit_of_measurement: A
+    min_value: 0.5
+    max_value: 16
+    step: 0.1
+    initial_value: ${powr316_overcurrent_a}
+    restore_value: true
+    optimistic: true
+    mode: box
+  - platform: template
+    id: powr316_long_run_min
+    name: ${powr316_long_run_min_name}
+    icon: mdi:timer-alert-outline
+    entity_category: config
+    unit_of_measurement: min
+    min_value: 1
+    max_value: 1440
+    step: 1
+    initial_value: ${powr316_long_run_min}
+    restore_value: true
+    optimistic: true
+    mode: box
+
+sensor:
+  # ---- CSE7766 raw frames (several a second), kept on the device ----------
+  - platform: cse7766
+    uart_id: powr316_uart
+    voltage:
+      id: powr316_voltage_raw
+      internal: true
+    current:
+      id: powr316_current_raw
+      internal: true
+    power:
+      id: powr316_power_raw
+      internal: true
+    power_factor:
+      id: powr316_pf_raw
+      internal: true
+    # Wh since boot (lost on reboot).
+    energy:
+      id: powr316_energy_raw
+      internal: true
+
+  # 1 s averages: what the protection reads. "Power 1 s" reaches HA disabled;
+  # enable it there for calibration.
+  - platform: copy
+    source_id: powr316_power_raw
+    id: powr316_power_1s
+    name: ${powr316_power_1s_name}
+    disabled_by_default: true
+    entity_category: diagnostic
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - throttle_average: 1s
+  - platform: copy
+    source_id: powr316_current_raw
+    id: powr316_current_1s
+    internal: true
+    filters:
+      - throttle_average: 1s
+
+  # ---- To HA: 10 s averages, on change or at least once a minute ----------
+  - platform: copy
+    source_id: powr316_power_1s
+    id: powr316_power
+    name: ${powr316_power_name}
+    entity_category: ""   # copy would inherit "diagnostic" from its source
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - throttle_average: 10s
+      - or:
+          - throttle: 60s
+          - delta: 15
+  - platform: copy
+    source_id: powr316_current_1s
+    id: powr316_current
+    name: ${powr316_current_name}
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 2
+    filters:
+      - throttle_average: 10s
+      - or:
+          - throttle: 60s
+          - delta: 0.1
+  - platform: copy
+    source_id: powr316_voltage_raw
+    id: powr316_voltage
+    name: ${powr316_voltage_name}
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - throttle_average: 30s
+      - or:
+          - throttle: 300s
+          - delta: 3
+  - platform: copy
+    source_id: powr316_pf_raw
+    id: powr316_power_factor
+    name: ${powr316_power_factor_name}
+    device_class: power_factor
+    state_class: measurement
+    accuracy_decimals: 2
+    filters:
+      - throttle_average: 10s
+      - or:
+          - throttle: 60s
+          - delta: 0.03
+  # kWh. Restarts from 0 at each boot; HA's total_increasing handles it, and
+  # it works in the Energy dashboard.
+  - platform: copy
+    source_id: powr316_energy_raw
+    id: powr316_energy
+    name: ${powr316_energy_name}
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+      - throttle: 60s
+  - platform: total_daily_energy
+    id: powr316_energy_today
+    name: ${powr316_energy_today_name}
+    power_id: powr316_power_raw
+    time_id: powr316_time
+    restore: true
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+
+  # ---- Run time and starts --------------------------------------------------
+  - platform: duty_time
+    id: powr316_run_today
+    name: ${powr316_run_today_name}
+    entity_category: ""
+    icon: mdi:timer-outline
+    sensor: powr316_running
+    restore: true
+    update_interval: 60s
+    unit_of_measurement: min
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.0166667
+    # Length of the last finished run, in seconds.
+    last_time:
+      id: powr316_last_run
+      name: ${powr316_last_run_name}
+      icon: mdi:timer-check-outline
+  - platform: template
+    id: powr316_starts_today_sensor
+    name: ${powr316_starts_today_name}
+    icon: mdi:counter
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: return id(powr316_starts_today);
+  - platform: template
+    id: powr316_starts_hour
+    name: ${powr316_starts_hour_name}
+    icon: mdi:counter
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      auto &v = id(powr316_start_times);
+      const uint32_t now = millis();
+      v.erase(std::remove_if(v.begin(), v.end(),
+              [now](uint32_t t) { return now - t > 3600000UL; }),
+              v.end());
+      return (float) v.size();
+
+binary_sensor:
+  - platform: template
+    id: powr316_running
+    name: ${powr316_running_name}
+    device_class: running
+    lambda: |-
+      float p = id(powr316_power_1s).state;
+      if (isnan(p)) return false;
+      return p > id(powr316_running_w).state;
+    filters:
+      - delayed_on: 1s
+      # Bridges a pressure switch's quick off/on.
+      - delayed_off: 3s
+    on_press:
+      - lambda: |-
+          id(powr316_run_since_ms) = millis();
+          id(powr316_starts_today) += 1;
+          id(powr316_start_times).push_back(millis());
+      - component.update: powr316_starts_today_sensor
+      - component.update: powr316_starts_hour
+    on_release:
+      - lambda: id(powr316_run_since_ms) = 0;
+
+  - platform: template
+    id: powr316_dry_cut
+    name: ${powr316_dry_cut_name}
+    device_class: problem
+    icon: mdi:water-off
+    lambda: return id(powr316_cut_reason) == 1;
+  - platform: template
+    id: powr316_long_cut
+    name: ${powr316_long_cut_name}
+    device_class: problem
+    icon: mdi:timer-off
+    lambda: return id(powr316_cut_reason) == 2;
+  - platform: template
+    id: powr316_overcurrent_cut
+    name: ${powr316_overcurrent_cut_name}
+    device_class: problem
+    icon: mdi:flash-off
+    lambda: return id(powr316_cut_reason) == 3;
+  - platform: template
+    id: powr316_long_run
+    name: ${powr316_long_run_name}
+    device_class: problem
+    icon: mdi:timer-alert
+    lambda: |-
+      if (id(powr316_run_since_ms) == 0) return false;
+      return (millis() - id(powr316_run_since_ms)) / 60000.0f >
+             id(powr316_long_run_min).state;
+  - platform: template
+    id: powr316_short_cycling
+    name: ${powr316_short_cycling_name}
+    device_class: problem
+    icon: mdi:counter
+    lambda: |-
+      float n = id(powr316_starts_hour).state;
+      return !isnan(n) && n >= id(powr316_starts_per_hour).state;
+  - platform: template
+    id: powr316_overcurrent
+    name: ${powr316_overcurrent_name}
+    device_class: problem
+    icon: mdi:current-ac
+    lambda: |-
+      float a = id(powr316_current_1s).state;
+      return !isnan(a) && a > id(powr316_overcurrent_a).state;
+    filters:
+      # Inrush lasts well under a second; 3 s over = a stalling motor.
+      - delayed_on: 3s
+      - delayed_off: 10s
+    on_press:
+      - if:
+          condition:
+            lambda: |-
+              return id(powr316_overcurrent_cut_on).state &&
+                     id(powr316_relay).state && id(powr316_cut_reason) == 0;
+          then:
+            - script.execute:
+                id: powr316_cut
+                reason: 3
+
+  # Button: short press = ON / rearm. Hold 1 s or more = OFF.
+  # GPIO0 is also the download-mode pin: held at power-on, the ESP32 waits
+  # for a flash.
+  - platform: gpio
+    id: powr316_button
+    internal: true
+    pin:
+      number: GPIO0
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+      ignore_strapping_warning: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+    on_click:
+      - min_length: 30ms
+        max_length: 999ms
+        then:
+          - script.execute: powr316_rearm
+      - min_length: 1s
+        max_length: 30s
+        then:
+          - switch.turn_off: powr316_relay
+
+event:
+  - platform: template
+    id: powr316_cut_event
+    name: ${powr316_cut_event_name}
+    icon: mdi:water-pump-off
+    event_types:
+      - dry_run
+      - long_run
+      - over_current
+
+text_sensor:
+  - platform: template
+    id: powr316_last_cut
+    name: ${powr316_last_cut_name}
+    icon: mdi:history
+    # Always shown; the expression only checks the feature flag's value.
+    internal: ${ false if (powr316_ha_notification is sameas true or powr316_ha_notification is sameas false) else 'powr316_ha_notification must be true or false, unquoted' }
+
+script:
+  # Write the saved state to flash now, not at the next flush, so a manual
+  # OFF/ON survives a power cut right after it. Rare, so no flash wear.
+  - id: powr316_save_now
+    mode: restart
+    then:
+      - delay: 200ms
+      - lambda: global_preferences->sync();
+
+  - id: powr316_rearm
+    then:
+      - lambda: id(powr316_retries) = 0;
+      - script.stop: powr316_retry
+      - switch.turn_on: powr316_relay
+
+  - id: powr316_note
+    mode: queued
+    then:
+      - if:
+          condition:
+            lambda: return ${ 'true' if powr316_ha_notification else 'false' };
+          then:
+            - homeassistant.action:
+                action: persistent_notification.create
+                data:
+                  notification_id: ${name}_cut
+                  title: ${powr316_note_title}
+                data_template:
+                  message: "{{ text }}. ${powr316_note_rearm}"
+                variables:
+                  text: !lambda return id(powr316_last_cut).state;
+  - id: powr316_note_clear
+    then:
+      - if:
+          condition:
+            lambda: return ${ 'true' if powr316_ha_notification else 'false' };
+          then:
+            - homeassistant.action:
+                action: persistent_notification.dismiss
+                data:
+                  notification_id: ${name}_cut
+
+  # Protection cut. reason: 1 = dry run, 2 = long run, 3 = over-current.
+  - id: powr316_cut
+    mode: single
+    parameters:
+      reason: int
+    then:
+      - lambda: |-
+          id(powr316_cut_reason) = reason;
+          const char *what = reason == 1 ? "${powr316_reason_dry}"
+                           : reason == 2 ? "${powr316_reason_long}"
+                                         : "${powr316_reason_overcurrent}";
+          char buf[112];
+          auto t = id(powr316_time).now();
+          if (t.is_valid()) {
+            snprintf(buf, sizeof(buf), "%s, %s, %.0f W, %.1f A",
+                     t.strftime("%Y-%m-%d %H:%M").c_str(), what,
+                     id(powr316_power_1s).state, id(powr316_current_1s).state);
+          } else {
+            snprintf(buf, sizeof(buf), "%s, %.0f W, %.1f A (${powr316_no_clock})",
+                     what, id(powr316_power_1s).state, id(powr316_current_1s).state);
+          }
+          id(powr316_last_cut).publish_state(buf);
+          ESP_LOGW("powr316", "CUT: %s", buf);
+      - switch.turn_off: powr316_relay
+      - event.trigger:
+          id: powr316_cut_event
+          event_type: !lambda |-
+            return reason == 1 ? "dry_run" : reason == 2 ? "long_run" : "over_current";
+      - script.execute: powr316_note
+      - if:
+          condition:
+            lambda: |-
+              return reason == 1 && id(powr316_dry_retry_min).state > 0 &&
+                     id(powr316_retries) < ${powr316_retries_max};
+          then:
+            - script.execute: powr316_retry
+
+  - id: powr316_retry
+    mode: restart
+    then:
+      - delay: !lambda return (uint32_t) (id(powr316_dry_retry_min).state * 60000.0f);
+      - if:
+          condition:
+            lambda: return id(powr316_cut_reason) == 1;
+          then:
+            - lambda: |-
+                id(powr316_retries) += 1;
+                ESP_LOGW("powr316", "Retry %d after a dry-run cut", id(powr316_retries));
+            - switch.turn_on: powr316_relay
+
+# Protection, once a second, on the device: needs neither HA nor Wi-Fi.
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (!id(powr316_relay).state || id(powr316_cut_reason) != 0) {
+            id(powr316_dry_seconds) = 0;
+            return;
+          }
+          const uint32_t since = id(powr316_run_since_ms);
+          const bool running = id(powr316_running).state && since != 0;
+          const float p = id(powr316_power_1s).state;
+          const uint32_t run_s = running ? (millis() - since) / 1000 : 0;
+
+          // A long enough run without trouble clears the retry count.
+          if (run_s >= ${powr316_good_run_s} && id(powr316_retries) != 0) {
+            id(powr316_retries) = 0;
+          }
+
+          // Dry run: running, past the start, power under the threshold.
+          const float dry_w = id(powr316_dry_w).state;
+          if (running && dry_w > 0 && !isnan(p) &&
+              run_s >= ${powr316_start_ignore_s} && p < dry_w) {
+            id(powr316_dry_seconds) += 1;
+          } else {
+            id(powr316_dry_seconds) = 0;
+          }
+          if (id(powr316_dry_seconds) >= (int) id(powr316_dry_s).state) {
+            id(powr316_dry_seconds) = 0;
+            id(powr316_cut).execute(1);
+            return;
+          }
+
+          // Long run, only if that cut is on.
+          if (running && id(powr316_long_run_cut).state &&
+              run_s / 60.0f > id(powr316_long_run_min).state) {
+            id(powr316_cut).execute(2);
+          }
