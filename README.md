@@ -2,6 +2,7 @@
 
 Standalone ESPHome packages and Home Assistant blueprints for real devices.
 Each one is self-contained: take the one you need, nothing else comes with it.
+There are also a few guides for hardware that needs no code of ours.
 
 ## ESPHome
 
@@ -52,6 +53,16 @@ Hardware notes and working configs for devices that don't have a package yet.
 |---|---|
 | [`gadnic-riegaut6`](esphome/devices/gadnic-riegaut6/) | 8-zone 24 VAC Wi-Fi irrigation controller (Tuya, CB3S + separate MCU). Board photos and parts, how to flash the CB3S in place (MCU held in reset, patched ltchiptool), the stock firmware and its decompile, the tested zone mapping, and two packages: a core one (zones, max runtime, one zone at a time) and an extended one (history, an on-device schedule, an over-limit alert), with the fix for the CB3S dropping off the network. |
 
+## Home Assistant
+
+### Guides
+
+How to get a device working with other people's integrations.
+
+| Guide | For | What's there |
+|---|---|---|
+| [`gaviota-elite-i-rfxcom`](home-assistant/guides/gaviota-elite-i-rfxcom/) | Gaviota Elite-i awning motors (bi-directional, `DD27xx`), with an RFXCOM RFX-433EMC | Pairing over MQTT, what doesn't work, and Cover Time Based settings for the right directions and an estimated position. Working on one awning. |
+
 ## Conventions
 
 - **Features are switched with substitutions**, unquoted `true` / `false`.
@@ -87,6 +98,9 @@ package's README has a Credits section saying exactly what came from where.
 - [0xAHA/Growatt_ModbusTCP](https://github.com/0xAHA/Growatt_ModbusTCP): the
   Growatt register table and MID profile `growatt-mid` is built on and checked
   against
+- [RFXCOM](https://rfxcom.com) and
+  [Sese-Schneider/ha-cover-time-based](https://github.com/Sese-Schneider/ha-cover-time-based):
+  the transmitter and the position estimate `gaviota-elite-i-rfxcom` relies on
 
 ## License
 
